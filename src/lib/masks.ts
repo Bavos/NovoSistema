@@ -103,6 +103,11 @@ export const mascaraCNPJ = (value: string): string => {
  * Aplica máscara de Telefone: (00) 00000-0000 ou (00) 0000-0000 (Máximo 15 caracteres)
  */
 export const mascaraTelefone = (value: string): string => {
+  if (!value) return '';
+  const trimmed = value.trimStart();
+  if (trimmed.startsWith('+') || trimmed.startsWith('00')) {
+    return trimmed.replace(/[^\d+\s()-]/g, '').slice(0, 22);
+  }
   const clean = value.replace(/\D/g, '');
   const limited = clean.slice(0, 11);
   if (limited.length === 0) return '';

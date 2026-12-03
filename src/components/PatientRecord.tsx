@@ -1817,6 +1817,7 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
   const [telefoneResponsavel2, setTelefoneResponsavel2] = useState('');
   const [showSecondPhone, setShowSecondPhone] = useState(false);
   const [parentescoResponsavel, setParentescoResponsavel] = useState('');
+  const [responsaveisAdicionais, setResponsaveisAdicionais] = useState<Array<{ nome: string; telefone: string; telefone2?: string; parentesco?: string }>>([]);
   const [email, setEmail] = useState('');
   const [telefonePaciente, setTelefonePaciente] = useState('');
   const [showPacientePhone, setShowPacientePhone] = useState(false);
@@ -1893,6 +1894,8 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
   const [calendarYear, setCalendarYear] = useState<number>(new Date().getFullYear());
   const [calendarView, setCalendarView] = useState<'lista' | 'calendario'>('calendario'); // default to visual calendar view
   const [isFaturaModalOpen, setIsFaturaModalOpen] = useState(false);
+  const [isEditingValorFatura, setIsEditingValorFatura] = useState(false);
+  const [valorFaturaEditado, setValorFaturaEditado] = useState<string>('');
   const [isPreviaFinanceiraModalOpen, setIsPreviaFinanceiraModalOpen] = useState(false);
   const [isServicoExtraModalOpen, setIsServicoExtraModalOpen] = useState(false);
   const [servicoExtraDesc, setServicoExtraDesc] = useState('Visita de Enfermeira');
@@ -2165,6 +2168,7 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
       setTelefoneResponsavel2(paciente.telefoneResponsavel2 || '');
       setShowSecondPhone(!!paciente.telefoneResponsavel2);
       setParentescoResponsavel(paciente.parentescoResponsavel || '');
+      setResponsaveisAdicionais(Array.isArray((paciente as any).responsaveisAdicionais) ? (paciente as any).responsaveisAdicionais : []);
       setEmail(paciente.email || '');
       setTelefonePaciente(paciente.telefone || '');
       setShowPacientePhone(!!paciente.telefone);
@@ -2436,6 +2440,7 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
       telefoneResponsavel,
       telefoneResponsavel2: showSecondPhone ? telefoneResponsavel2 : undefined,
       parentescoResponsavel,
+      responsaveisAdicionais: responsaveisAdicionais.map((r) => ({ nome: (r.nome || '').trim(), telefone: (r.telefone || '').trim(), telefone2: (r.telefone2 || '').trim(), parentesco: (r.parentesco || '').trim() })).filter((r) => r.nome !== '' || r.telefone !== ''),
       telefone: showPacientePhone ? telefonePaciente : undefined,
       email: email.trim() ? email.trim() : undefined,
     });
@@ -3357,7 +3362,13 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
                (s.data?.startsWith(mesDaEscalaAtual) || s.mesReferencia === mesDaEscalaAtual)
       );
       const somaServicosExtras = servicosExtrasDoMes.reduce((acc, item) => acc + (Number(item.valor) || 0), 0);
-      const valorTotalFatura = valorTotalPlantoes + somaServicosExtras;
+      const valorCalculadoOriginal = valorTotalPlantoes + somaServicosExtras;
+      const valorManualNum = valorFaturaEditado.trim() !== ''
+        ? parseFloat(valorFaturaEditado.replace(/\./g, '').replace(',', '.'))
+        : NaN;
+      const valorTotalFatura = !isNaN(valorManualNum) && valorManualNum >= 0
+        ? Number(valorManualNum.toFixed(2))
+        : valorCalculadoOriginal;
 
       const nomePaciente = nome || paciente?.nome || 'Não definido';
       const numFatSuffix = Math.floor(1000 + Math.random() * 9000);
@@ -3372,6 +3383,7 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
         mesReferencia: mesDaEscalaAtual,
         valorTotalFatura: valorTotalFatura,
         valorTotal: valorTotalFatura,
+        ...(Math.abs(valorTotalFatura - valorCalculadoOriginal) > 0.009 ? { valorCalculadoOriginal } : {}),
         dataEmissao: new Date().toISOString(),
         dataEmissaoTimestamp: isQuotaExceeded ? new Date().toISOString() : serverTimestamp(),
         statusPagamento: 'Pendente',
@@ -3412,6 +3424,8 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
 
       // 4. Feedback Real para o Usuário
       showSuccessToast('Fatura gerada com sucesso e integrada ao Histórico Financeiro!', 'Fatura Gerada');
+      setIsEditingValorFatura(false);
+      setValorFaturaEditado('');
       setIsFaturaModalOpen(false);
     } catch (error: any) {
       console.error('Erro ao gerar fatura:', error);
@@ -4285,7 +4299,9 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
       clienteEmail: emailFaturamentoPreenchido,
       competencia: compStr,
       matchedFatura,
-      mesFormatado
+      mesFormatado,
+      semMulta30Dias: true,
+      isEditingValor: false
     });
     setShowPatientBoletoConfirmModal(true);
   };
@@ -4301,7 +4317,8 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
 
     setShowPatientBoletoConfirmModal(false);
 
-    const { clienteNome, clienteDocumento, valor, dataVencimento, descricao, clienteEmail, matchedFatura, mesFormatado } = patientBoletoConfirmData;
+    const { clienteNome, clienteDocumento, valor, dataVencimento, descricao, clienteEmail, matchedFatura, mesFormatado, semMulta30Dias } = patientBoletoConfirmData;
+    const valorNumFinal = Number(parseFloat(String(valor).replace(",", ".")).toFixed(2));
 
     const loaderId = toast.loading("Emitindo Boleto Oficial no Banco Inter...");
     const seuNum = matchedFatura?.numeroFatura ? String(matchedFatura.numeroFatura).substring(0, 15) : `FAT-${Date.now().toString().slice(-6)}`;
@@ -4317,10 +4334,14 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
       const descTrim = (descricao || `Prestação de Serviços - Ref: ${String(calendarMonth + 1).padStart(2, "0")}/${calendarYear}`).trim();
 
       const emitirPayload: any = {
-        faturaId: seuNum,
+        faturaId: matchedFatura?.id || seuNum,
+        seuNumero: seuNum,
         clienteNome: clienteNome.trim(),
         clienteDocumento: cleanDoc,
-        valor: valor,
+        valor: valorNumFinal,
+        valorNominal: valorNumFinal,
+        semMulta30Dias: semMulta30Dias !== false,
+        numDiasAgenda: semMulta30Dias !== false ? 30 : 60,
         dataVencimento: dataVencimento,
         descricao: descTrim,
         mensagem: descTrim,
@@ -4348,7 +4369,8 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
         pixCopiaECola: resData?.pixCopiaECola || "",
         pdfBase64: resData?.pdfBase64 || null,
         dataEmissao: new Date().toISOString(),
-        valor: valor,
+        valor: valorNumFinal,
+        semMulta30Dias: semMulta30Dias !== false,
         status: 'EMITIDO'
       };
 
@@ -5159,7 +5181,7 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
                           disabled={isCurrentlyDeactivated || isColaborador}
                           value={telefonePaciente}
                           onChange={(e) => setTelefonePaciente(mascaraTelefone(e.target.value))}
-                          maxLength={15}
+                          maxLength={22}
                           className="w-full text-sm p-2.5 border border-slate-300 rounded-lg text-gray-900 bg-white focus:outline-none focus:ring-1 focus:ring-[#113224] focus:border-[#113224] disabled:bg-slate-100/80 disabled:cursor-not-allowed font-normal"
                         />
                       </div>
@@ -5229,7 +5251,7 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
                         disabled={isCurrentlyDeactivated || isColaborador}
                         value={telefoneResponsavel}
                         onChange={(e) => setTelefoneResponsavel(mascaraTelefone(e.target.value))}
-                        maxLength={15}
+                        maxLength={22}
                         className="w-full text-sm p-2.5 border border-slate-300 rounded-lg text-gray-900 bg-white focus:outline-none focus:ring-1 focus:ring-[#C09A6D] focus:border-[#C09A6D] disabled:bg-slate-100/80 disabled:cursor-not-allowed shadow-none font-normal"
                       />
                     </div>
@@ -5254,7 +5276,7 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
                           disabled={isCurrentlyDeactivated || isColaborador}
                           value={telefoneResponsavel2}
                           onChange={(e) => setTelefoneResponsavel2(mascaraTelefone(e.target.value))}
-                          maxLength={15}
+                          maxLength={22}
                           className="w-full text-sm p-2.5 border border-slate-300 rounded-lg text-gray-900 bg-white focus:outline-none focus:ring-1 focus:ring-[#C09A6D] focus:border-[#C09A6D] disabled:bg-slate-100/80 disabled:cursor-not-allowed shadow-none font-normal"
                         />
                       </div>
@@ -5271,6 +5293,70 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
                       />
                     </div>
                   </div>
+
+                  {responsaveisAdicionais.map((respExtra, idx) => (
+                    <div key={idx} className="mt-4 pt-4 border-t border-[#113224]/15 space-y-4">
+                      <div className="flex justify-between items-center">
+                        <span className="text-xs font-bold text-[#113224] uppercase tracking-wider">
+                          Responsável Adicional #{idx + 2}
+                        </span>
+                        {!(isCurrentlyDeactivated || isColaborador) && (
+                          <button
+                            type="button"
+                            onClick={() => setResponsaveisAdicionais((prev) => prev.filter((_, i) => i !== idx))}
+                            className="text-xs font-semibold text-red-600 hover:text-red-800 transition-colors"
+                          >
+                            Remover responsável
+                          </button>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <div className="space-y-1 col-span-1 md:col-span-2">
+                          <label className="block text-xs font-semibold text-gray-600">Representante Responsável Adicional</label>
+                          <input
+                            type="text"
+                            disabled={isCurrentlyDeactivated || isColaborador}
+                            value={respExtra.nome}
+                            onChange={(e) => setResponsaveisAdicionais((prev) => prev.map((item, i) => (i === idx ? { ...item, nome: e.target.value } : item)))}
+                            className="w-full text-sm p-2.5 border border-slate-300 rounded-lg text-gray-900 bg-white focus:outline-none focus:ring-1 focus:ring-[#113224] focus:border-[#113224] disabled:bg-slate-100/80 disabled:cursor-not-allowed shadow-none font-normal"
+                          />
+                        </div>
+                        <div className="space-y-1 col-span-1">
+                          <label className="block text-xs font-semibold text-gray-600">Telefone do Responsável</label>
+                          <input
+                            type="text"
+                            disabled={isCurrentlyDeactivated || isColaborador}
+                            value={respExtra.telefone}
+                            onChange={(e) => setResponsaveisAdicionais((prev) => prev.map((item, i) => (i === idx ? { ...item, telefone: mascaraTelefone(e.target.value) } : item)))}
+                            maxLength={15}
+                            className="w-full text-sm p-2.5 border border-slate-300 rounded-lg text-gray-900 bg-white focus:outline-none focus:ring-1 focus:ring-[#C09A6D] focus:border-[#C09A6D] disabled:bg-slate-100/80 disabled:cursor-not-allowed shadow-none font-normal"
+                          />
+                        </div>
+                        <div className="space-y-1 col-span-1">
+                          <label className="block text-xs font-semibold text-gray-600">Parentesco (Opcional)</label>
+                          <input
+                            type="text"
+                            disabled={isCurrentlyDeactivated || isColaborador}
+                            value={respExtra.parentesco || ''}
+                            onChange={(e) => setResponsaveisAdicionais((prev) => prev.map((item, i) => (i === idx ? { ...item, parentesco: e.target.value } : item)))}
+                            className="w-full text-sm p-2.5 border border-slate-300 rounded-lg text-gray-900 bg-white focus:outline-none focus:ring-1 focus:ring-[#C09A6D] focus:border-[#C09A6D] disabled:bg-slate-100/80 disabled:cursor-not-allowed shadow-none font-normal"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+
+                  {!(isCurrentlyDeactivated || isColaborador) && (
+                    <div className="pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setResponsaveisAdicionais((prev) => [...prev, { nome: '', telefone: '', telefone2: '', parentesco: '' }])}
+                        className="text-xs font-semibold text-[#113224] hover:text-[#C09A6D] flex items-center gap-1.5 transition-colors"
+                      >
+                        <span>+ Adicionar outro responsável</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {/* Cartão de Faturamento */}
@@ -10799,9 +10885,48 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
                           <span>+ R$ {somaServicosExtrasModal.toFixed(2)}</span>
                         </div>
                       )}
-                      <div className="flex justify-between border-t border-slate-300 pt-1 font-black text-slate-900 text-xs">
+                      <div className="flex items-center justify-between border-t border-slate-300 pt-1.5 font-black text-slate-900 text-xs gap-2">
                         <span>Valor Total da Fatura:</span>
-                        <span className="text-emerald-800">R$ {totalFaturaModal.toFixed(2)}</span>
+                        {isEditingValorFatura ? (
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-emerald-800 font-bold">R$</span>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              autoFocus
+                              value={valorFaturaEditado}
+                              onChange={(e) => setValorFaturaEditado(e.target.value)}
+                              className="w-28 px-2 py-1 text-right font-black text-emerald-900 bg-white border-2 border-emerald-500 rounded-md focus:outline-none text-xs"
+                            />
+                            <button
+                              type="button"
+                              title="Restaurar valor calculado"
+                              onClick={() => {
+                                setValorFaturaEditado('');
+                                setIsEditingValorFatura(false);
+                              }}
+                              className="px-1.5 py-1 text-[10px] font-bold bg-slate-200 hover:bg-slate-300 text-slate-700 rounded cursor-pointer"
+                            >
+                              Original
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-2">
+                            {valorFaturaEditado.trim() !== '' && !isNaN(parseFloat(valorFaturaEditado.replace(',', '.'))) && (
+                              <span className="text-[10px] line-through text-slate-400 font-normal">
+                                R$ {totalFaturaModal.toFixed(2)}
+                              </span>
+                            )}
+                            <span className="text-emerald-800">
+                              R$ {(
+                                valorFaturaEditado.trim() !== '' && !isNaN(parseFloat(valorFaturaEditado.replace(',', '.')))
+                                  ? parseFloat(valorFaturaEditado.replace(',', '.'))
+                                  : totalFaturaModal
+                              ).toFixed(2)}
+                            </span>
+                          </div>
+                        )}
                       </div>
                     </div>
                   )}
@@ -10828,10 +10953,37 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
               <div className="bg-white border-t border-slate-150 px-5 py-3.5 flex justify-end gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setIsFaturaModalOpen(false)}
+                  onClick={() => {
+                    setIsEditingValorFatura(false);
+                    setValorFaturaEditado('');
+                    setIsFaturaModalOpen(false);
+                  }}
                   className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-extrabold rounded-lg transition-all cursor-pointer font-sans"
                 >
                   Voltar
+                </button>
+                <button
+                  type="button"
+                  disabled={totalPlantõesValidos === 0}
+                  onClick={() => {
+                    if (!isEditingValorFatura) {
+                      if (!valorFaturaEditado) {
+                        setValorFaturaEditado(totalFaturaModal.toFixed(2));
+                      }
+                      setIsEditingValorFatura(true);
+                    } else {
+                      setIsEditingValorFatura(false);
+                    }
+                  }}
+                  className={`px-4 py-2 text-xs font-extrabold rounded-lg transition-all cursor-pointer font-sans ${
+                    totalPlantõesValidos === 0
+                      ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                      : isEditingValorFatura
+                        ? 'bg-amber-500 hover:bg-amber-600 text-white shadow-sm'
+                        : 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
+                  }`}
+                >
+                  {isEditingValorFatura ? 'Aplicar Valor' : 'Editar'}
                 </button>
                 <button
                   type="button"
@@ -10843,7 +10995,7 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
                       : 'bg-emerald-600 hover:bg-emerald-700 border border-emerald-500/20'
                   }`}
                 >
-                  Confirmar e Gerar Fatura
+                  Confirmar e Gerar
                 </button>
               </div>
             </div>
@@ -11637,9 +11789,20 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
               </div>
               <div className="flex justify-between items-center py-1 border-b border-slate-200/60">
                 <span className="font-bold text-slate-500">Valor Total Nominal:</span>
-                <span className="font-mono font-extrabold text-emerald-700 text-sm">
-                  R$ {Number(patientBoletoConfirmData.valor || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                </span>
+                {patientBoletoConfirmData.isEditingValor ? (
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono font-bold text-emerald-700 text-xs">R$</span>
+                    <input type="number" step="0.01" min="0.01" autoFocus value={patientBoletoConfirmData.valor ?? ""} onChange={(e) => setPatientBoletoConfirmData((prev: any) => ({ ...prev, valor: e.target.value }))} className="w-28 px-2 py-1 text-right font-mono font-extrabold text-emerald-800 bg-white border-2 border-emerald-500 rounded-lg text-xs outline-none" />
+                    <button type="button" onClick={() => setPatientBoletoConfirmData((prev: any) => ({ ...prev, isEditingValor: false }))} className="px-2 py-1 text-[10px] font-bold bg-emerald-600 text-white rounded-md hover:bg-emerald-700 cursor-pointer">OK</button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-extrabold text-emerald-700 text-sm">
+                      R$ {Number(patientBoletoConfirmData.valor || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </span>
+                    <button type="button" onClick={() => setPatientBoletoConfirmData((prev: any) => ({ ...prev, isEditingValor: true }))} className="px-2 py-0.5 text-[10px] font-bold bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 rounded-md transition-colors cursor-pointer">Editar</button>
+                  </div>
+                )}
               </div>
               <div className="flex justify-between items-center py-1 border-b border-slate-200/60">
                 <label className="font-bold text-slate-500">Data de Vencimento *</label>
@@ -11676,6 +11839,15 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
                   onChange={(e) => setPatientBoletoConfirmData((prev: any) => ({ ...prev, clienteEmail: e.target.value }))}
                   className="w-full p-2 border border-slate-300 rounded-lg text-xs font-medium text-slate-800 bg-white focus:ring-2 focus:ring-blue-500 outline-none"
                 />
+              </div>
+              <div className="pt-2 border-t border-slate-200/60">
+                <label className="flex items-start gap-2.5 p-2.5 bg-emerald-50/70 border border-emerald-200 rounded-lg cursor-pointer select-none">
+                  <input type="checkbox" checked={patientBoletoConfirmData.semMulta30Dias !== false} onChange={(e) => setPatientBoletoConfirmData((prev: any) => ({ ...prev, semMulta30Dias: e.target.checked }))} className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer" />
+                  <div className="text-[11px] leading-snug">
+                    <span className="font-bold text-emerald-950 block">Receber sem multa/juros em até 30 dias da emissão</span>
+                    <span className="text-emerald-800/80">Configura isenção de multa e mora na API v3 do Banco Inter (validade estendida para pagamento sem acréscimos).</span>
+                  </div>
+                </label>
               </div>
             </div>
 

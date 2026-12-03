@@ -1,3 +1,4 @@
+const axios = require("axios");
 const functions = require("firebase-functions");
 const admin = require("firebase-admin");
 const { getFirestore } = require("firebase-admin/firestore");
@@ -131,18 +132,29 @@ exports.baixarCracha = functions.region("southamerica-east1").https.onRequest(as
     if (!prof.foto || !prof.foto.trim()) return res.json({ status: "erro", mensagem: "Cracha ainda nao gerado" });
 
     const { createCanvas, loadImage } = require("@napi-rs/canvas");
-    let bLogo = null;
-    try {
-      const cfg = await db.collection("configuracoes_empresa").doc("empresa").get();
-      if (cfg.exists && cfg.data().logoUrl) {
-        bLogo = Buffer.from(cfg.data().logoUrl.replace(/^data:image\/\w+;base64,/, ""), "base64");
-      }
-    } catch (e) {}
+    const carregarImagemBuffer = async (origem) => {
+        if (!origem || typeof origem !== "string") return null;
+        const val = origem.trim();
+        if (!val) return null;
+        if (/^https?:\/\//i.test(val)) {
+          const resp = await axios.get(val, { responseType: "arraybuffer", timeout: 15000 });
+          return Buffer.from(resp.data);
+        }
+        return Buffer.from(val.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, ""), "base64");
+      };
 
-    let bFoto = null;
-    try {
-      bFoto = Buffer.from(prof.foto.replace(/^data:image\/\w+;base64,/, ""), "base64");
-    } catch (e) {}
+      let bLogo = null;
+      try {
+        const cfg = await db.collection("configuracoes_empresa").doc("empresa").get();
+        if (cfg.exists && cfg.data().logoUrl) {
+          bLogo = await carregarImagemBuffer(cfg.data().logoUrl);
+        }
+      } catch (e) {}
+
+      let bFoto = null;
+      try {
+        bFoto = await carregarImagemBuffer(prof.foto);
+      } catch (e) {}
 
     // Canvas 2x (480x760) para nitidez perfeita em telas
     const canvas = createCanvas(480, 760);
@@ -431,13 +443,55 @@ exports.buscarFatura = functions.region("southamerica-east1").https.onRequest(as
       let corresponde = true;
       if (termoNumero && !norm(numFat).includes(termoNumero)) corresponde = false;
       if (termoPaciente && !norm(pacNome).includes(termoPaciente)) corresponde = false;
-      if (termoMes && !dtEmissao.includes(termoMes)) corresponde = false;
+      if (termoMes) {
+        const mesesMap = {
+          janeiro: "01", fevereiro: "02", marco: "03", abril: "04",
+          maio: "05", junho: "06", julho: "07", agosto: "08",
+          setembro: "09", outubro: "10", novembro: "11", dezembro: "12"
+        };
+        const tNorm = norm(termoMes);
+        let mesAlvo = mesesMap[tNorm] || "";
+        let anoAlvo = "";
+        const yearMatch = tNorm.match(/(20\d{2})/);
+        if (yearMatch) anoAlvo = yearMatch[1];
+        if (!mesAlvo) {
+          for (const [nomeM, numM] of Object.entries(mesesMap)) {
+            if (tNorm.includes(nomeM)) { mesAlvo = numM; break; }
+          }
+        }
+        if (!mesAlvo) {
+          const cleanM = tNorm.replace(/20\d{2}/g, "").replace(/[^0-9]/g, "");
+          if (cleanM.length >= 1 && cleanM.length <= 2) mesAlvo = cleanM.padStart(2, "0");
+        }
+
+        const refDoc = String(d.mesReferencia || (d.periodoApurado && d.periodoApurado.inicio ? d.periodoApurado.inicio.slice(0, 7) : "")).trim();
+        const fatMatch = String(numFat).match(/FAT-(20\d{2})(\d{2})/i);
+        const compStr = refDoc || (fatMatch ? `${fatMatch[1]}-${fatMatch[2]}` : "");
+
+        if (mesAlvo) {
+          if (compStr) {
+            const compEsperada = anoAlvo ? `${anoAlvo}-${mesAlvo}` : `-${mesAlvo}`;
+            if (!compStr.endsWith(compEsperada) && compStr !== mesAlvo) corresponde = false;
+          } else {
+            const dtStr = String(dtEmissao);
+            const isoM = dtStr.match(/^(20\d{2})-(\d{2})/);
+            const brM = dtStr.match(/\/(\d{2})\/(20\d{2})/);
+            const docAno = isoM ? isoM[1] : (brM ? brM[2] : "");
+            const docMes = isoM ? isoM[2] : (brM ? brM[1] : "");
+            if (docMes !== mesAlvo || (anoAlvo && docAno && docAno !== anoAlvo)) corresponde = false;
+          }
+        } else if (!dtEmissao.includes(termoMes) && !compStr.includes(termoMes)) {
+          corresponde = false;
+        }
+      }
       if (termoValor !== null && Math.abs(vlrTotal - termoValor) > 1.0) corresponde = false;
 
       if (corresponde) {
+        const compExibicao = d.mesReferencia || (d.periodoApurado && d.periodoApurado.inicio ? d.periodoApurado.inicio.slice(0, 7) : "");
         resultados.push({
           id: doc.id,
           numeroFatura: numFat,
+          mesReferencia: compExibicao,
           paciente: pacNome,
           dataEmissao: formatarDataBR(dtEmissao),
           valorTotal: vlrTotal,
@@ -446,7 +500,7 @@ exports.buscarFatura = functions.region("southamerica-east1").https.onRequest(as
           quantidadePlantoes: itens.length
         });
       }
-      if (resultados.length >= 20) break;
+      if (!termoMes && !termoPaciente && !termoNumero && resultados.length >= 100) break;
     }
 
     return res.json({ status: "sucesso", totalEncontrado: resultados.length, resultados });
@@ -490,14 +544,7 @@ exports.dadosFatura = functions.region("southamerica-east1").https.onRequest(asy
         quantidadePlantoes: itens.length,
         itens: itens.map(i => {
           const vlr = calcularValorItem(i);
-          let nomeServico = "Plantão 24h";
-          if (i.tipoDia && i.tipoDia.toLowerCase().includes("feriado")) {
-            nomeServico = "Plantão 24h - Feriado 20%";
-          } else if (i.tipoDia && i.tipoDia !== "Normal") {
-            nomeServico = `Plantão 24h - ${i.tipoDia}`;
-          } else if (i.servico) {
-            nomeServico = i.servico;
-          }
+          const nomeServico = resolverNomeServicoPlantao(i, d);
           return {
             data: formatarDataBR(i.data),
             horario: i.horario || "08:00-08:00",
@@ -514,7 +561,72 @@ exports.dadosFatura = functions.region("southamerica-east1").https.onRequest(asy
   }
 });
 
-// 7. baixarFatura (Dimensionada para caber em 1 página com até 31 plantões)
+function getPlantaoCargaHoraria(s, fallbackPlano) {
+  if (!s) {
+    if (fallbackPlano && (String(fallbackPlano).includes("24h") || String(fallbackPlano).includes("24"))) return "24h";
+    return "12h";
+  }
+  const explicit = s.tipoEscala || s.tipoPlantao || s.turno || s.tipo || s.planoCuidado || s.cargaHoraria || s.duracao;
+  if (explicit && typeof explicit === "string") {
+    if (explicit.includes("24h") || explicit.includes("24")) return "24h";
+    if (explicit.includes("12h") || explicit.includes("12")) return "12h";
+    if (explicit.includes("48h") || explicit.includes("48")) return "48h";
+    if (explicit.includes("6h") || explicit.includes("6")) return "6h";
+  }
+  const horarioStr = String(s.horario || "");
+  if (horarioStr.includes("24h") || horarioStr.includes("24")) return "24h";
+  if (horarioStr.includes("12h") || horarioStr.includes("12")) return "12h";
+  if (horarioStr.includes("48h") || horarioStr.includes("48")) return "48h";
+  if (horarioStr.includes("6h")) return "6h";
+
+  const timeMatch = horarioStr.match(/(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})/);
+  if (timeMatch) {
+    const startH = parseInt(timeMatch[1], 10);
+    const startM = parseInt(timeMatch[2], 10);
+    const endH = parseInt(timeMatch[3], 10);
+    const endM = parseInt(timeMatch[4], 10);
+    let diffMinutes = (endH * 60 + endM) - (startH * 60 + startM);
+    if (diffMinutes <= 0) diffMinutes += 24 * 60;
+    const hours = Math.round(diffMinutes / 60);
+    return `${hours}h`;
+  }
+  if (s.pacientePlano && (String(s.pacientePlano).includes("24h") || String(s.pacientePlano).includes("24"))) return "24h";
+  if (fallbackPlano && (String(fallbackPlano).includes("24h") || String(fallbackPlano).includes("24"))) return "24h";
+  return "12h";
+}
+
+function resolverNomeServicoPlantao(p, fatura = {}) {
+  if (!p) return "Plantão 12h";
+  const horarioStr = String(p.horario || "");
+  const timeMatch = horarioStr.match(/(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})/);
+  let cargaCalculada = null;
+  if (timeMatch) {
+    const startH = parseInt(timeMatch[1], 10);
+    const startM = parseInt(timeMatch[2], 10);
+    const endH = parseInt(timeMatch[3], 10);
+    const endM = parseInt(timeMatch[4], 10);
+    let diffMinutes = (endH * 60 + endM) - (startH * 60 + startM);
+    if (diffMinutes <= 0) diffMinutes += 24 * 60;
+    const hours = Math.round(diffMinutes / 60);
+    if (hours > 0 && hours <= 48) cargaCalculada = `${hours}h`;
+  }
+
+  const fallbackPlano = fatura.tipoEscalaPrincipal || fatura.tipoPlantao || fatura.pacientePlano || "";
+  const carga = cargaCalculada || getPlantaoCargaHoraria(p, fallbackPlano);
+
+  const textoBruto = String(p.descricaoServico || p.servico || p.tipoServico || "").trim();
+  if (textoBruto && textoBruto !== "Plantão 24h") {
+    return textoBruto;
+  }
+
+  const tipoDia = p.tipoDia || "";
+  if (tipoDia && tipoDia !== "Normal") {
+    return `Plantão ${carga} - ${tipoDia}`;
+  }
+  return `Plantão ${carga}`;
+}
+
+// 7. baixarFatura (Layout corporativo idêntico ao PDF gerado pelo sistema web)
 exports.baixarFatura = functions.region("southamerica-east1").https.onRequest(async (req, res) => {
   if (req.method !== "GET") return res.status(405).json({ erro: "Use GET" });
   if (!auth(req, res)) return;
@@ -535,10 +647,25 @@ exports.baixarFatura = functions.region("southamerica-east1").https.onRequest(as
 
     const fat = docFat.data();
     const itens = extrairListaItensTrabalhados(fat);
+
+    // Busca dados do paciente caso precise confirmar a escala principal se algum item não tiver horário
+    let pacienteDoc = null;
+    if (fat.pacienteId) {
+      const pSnap = await db.collection("pacientes").doc(fat.pacienteId).get();
+      if (pSnap.exists) pacienteDoc = pSnap.data();
+    }
+    const fatComPaciente = {
+      ...fat,
+      tipoEscalaPrincipal: fat.tipoEscalaPrincipal || pacienteDoc?.tipoEscalaPrincipal || ""
+    };
+
     const PDFDocument = require("pdfkit");
-    
-    // Margens compactas para garantir folha única
-    const docPdf = new PDFDocument({ size: "A4", margin: 28, bufferPages: true });
+    const marginX = 40;
+    const pageWidth = 595.28;
+    const contentWidth = pageWidth - marginX * 2; // 515.28pt
+    const rightX = marginX + contentWidth;
+
+    const docPdf = new PDFDocument({ size: "A4", margin: marginX, bufferPages: true });
     const chunks = [];
 
     docPdf.on("data", c => chunks.push(c));
@@ -548,78 +675,120 @@ exports.baixarFatura = functions.region("southamerica-east1").https.onRequest(as
       res.status(200).send(Buffer.concat(chunks));
     });
 
+    const rawStatus = String(fat.statusPagamento || fat.status || "Aberta").trim().toLowerCase();
+    let statusFormatado = "Aberta";
+    if (rawStatus.includes("fechad") || rawStatus.includes("pag") || rawStatus.includes("quitad")) statusFormatado = "Fechada";
+    else if (rawStatus.includes("cancel")) statusFormatado = "Cancelada";
+
     const drawHeader = () => {
-      docPdf.fontSize(9.5).font("Helvetica-Bold").fillColor("#1a1a1a").text("VALLIDARE GESTAO MEDICA E AUDITORIA EIRELI", 28, 24);
-      docPdf.fontSize(7.5).font("Helvetica").fillColor("#444444").text("CNPJ: 27.770.797/0001-62", 28, 36);
-      docPdf.text("Endereço: Rua Martins Ferreira, 71 Botafogo / Rio de Janeiro", 28, 46);
+      // Cabeçalho Esquerdo
+      docPdf.font("Helvetica-Bold").fontSize(12).fillColor("#1e293b")
+        .text("VALLIDARE GESTAO MEDICA E AUDITORIA EIRELI", marginX, 42);
+      docPdf.font("Helvetica").fontSize(9).fillColor("#475569")
+        .text("CNPJ: 27.770.797/0001-62", marginX, 58)
+        .text("Endereço: Rua Martins Ferreira, 71 - Botafogo / Rio de Janeiro", marginX, 71);
 
-      // Bloco do Paciente
-      docPdf.rect(28, 58, 539, 32).fillColor("#f4f7f6").fill();
-      docPdf.fontSize(7).font("Helvetica-Bold").fillColor("#00695c").text("DADOS DA FATURA E PACIENTE", 34, 62);
-      
-      docPdf.fontSize(7.5).font("Helvetica").fillColor("#222222");
-      docPdf.text("Emissão: " + formatarDataBR(fat.dataEmissao) + " | Status: " + (fat.statusPagamento || fat.status || "Aberta"), 34, 71);
-      docPdf.text("Paciente: " + (fat.nomePaciente || fat.pacienteNome || "Paciente Geral") + " | Valor Total: " + formatarMoeda(fat.valorTotal), 34, 80);
+      // Cabeçalho Direito
+      docPdf.font("Helvetica-Bold").fontSize(14).fillColor("#1e293b")
+        .text("FATURA", marginX, 42, { align: "right", width: contentWidth });
+      docPdf.font("Helvetica").fontSize(10).fillColor("#475569")
+        .text("Nº: " + (fat.numeroFatura || docFat.id), marginX, 60, { align: "right", width: contentWidth });
 
-      // Bloco da Fatura
-      docPdf.rect(430, 58, 137, 32).fillColor("#e0f2f1").fill();
-      docPdf.fontSize(7).font("Helvetica-Bold").fillColor("#00695c").text("FATURA", 436, 62);
-      docPdf.fontSize(8.5).font("Helvetica-Bold").fillColor("#1a1a1a").text("Nº: " + (fat.numeroFatura || docFat.id), 436, 73);
+      // Linha divisória
+      docPdf.moveTo(marginX, 88).lineTo(rightX, 88).strokeColor("#e2e8f0").lineWidth(1).stroke();
 
-      // Cabeçalho da Tabela
-      let yHead = 96;
-      docPdf.rect(28, yHead, 539, 16).fillColor("#004d40").fill();
-      docPdf.fontSize(7.5).font("Helvetica-Bold").fillColor("#ffffff");
-      docPdf.text("Data", 34, yHead + 4);
-      docPdf.text("Profissional", 95, yHead + 4);
-      docPdf.text("Serviço", 310, yHead + 4);
-      docPdf.text("Valor", 485, yHead + 4, { align: "right", width: 75 });
+      // Quadro Dados da Fatura e Paciente
+      docPdf.font("Helvetica-Bold").fontSize(9.5).fillColor("#1e293b")
+        .text("DADOS DA FATURA E PACIENTE", marginX, 102);
+
+      const boxY = 115;
+      const boxH = 48;
+      docPdf.roundedRect(marginX, boxY, contentWidth, boxH, 4).fillAndStroke("#f8fafc", "#e2e8f0");
+
+      const colLeftX = marginX + 12;
+      const colRightX = marginX + contentWidth / 2 + 10;
+
+      docPdf.font("Helvetica-Bold").fontSize(9).fillColor("#475569").text("Emissão: ", colLeftX, boxY + 10, { continued: true });
+      docPdf.font("Helvetica").fillColor("#1e293b").text(formatarDataBR(fat.dataEmissao));
+
+      docPdf.font("Helvetica-Bold").fontSize(9).fillColor("#475569").text("Paciente: ", colLeftX, boxY + 27, { continued: true });
+      docPdf.font("Helvetica-Bold").fillColor("#0f172a").text(fat.nomePaciente || fat.pacienteNome || "Paciente Geral");
+
+      docPdf.font("Helvetica-Bold").fontSize(9).fillColor("#475569").text("Status: ", colRightX, boxY + 10, { continued: true });
+      docPdf.font("Helvetica").fillColor("#1e293b").text(statusFormatado);
+
+      docPdf.font("Helvetica-Bold").fontSize(9).fillColor("#475569").text("Valor Total: ", colRightX, boxY + 27, { continued: true });
+      docPdf.font("Helvetica-Bold").fontSize(9.5).fillColor("#0f172a").text(formatarMoeda(fat.valorTotal));
+
+      // Título da Tabela
+      docPdf.font("Helvetica-Bold").fontSize(9.5).fillColor("#1e293b")
+        .text("DETALHAMENTO DE SERVIÇOS PRESTADOS", marginX, 180);
+
+      // Cabeçalho da Tabela (cinza claro como no sistema)
+      const yHead = 194;
+      docPdf.rect(marginX, yHead, contentWidth, 22).fillColor("#f1f5f9").fill();
+      docPdf.moveTo(marginX, yHead).lineTo(rightX, yHead).strokeColor("#cbd5e1").lineWidth(0.6).stroke();
+      docPdf.moveTo(marginX, yHead + 22).lineTo(rightX, yHead + 22).strokeColor("#cbd5e1").lineWidth(0.6).stroke();
+
+      docPdf.font("Helvetica-Bold").fontSize(8.5).fillColor("#1e293b");
+      docPdf.text("Data", marginX + 10, yHead + 7);
+      docPdf.text("Profissional", marginX + 95, yHead + 7);
+      docPdf.text("Serviço", marginX + 305, yHead + 7);
+      docPdf.text("Valor", rightX - 85, yHead + 7, { align: "right", width: 75 });
     };
 
     drawHeader();
-    let y = 117;
-    const linhaAltura = 13.5; // Espaçamento compacto que cabe 31 plantões na folha 1
+    let y = 216;
+    const rowH = 19;
 
-    for (const item of itens) {
-      if (y > 780) {
+    itens.forEach((item, idx) => {
+      if (y > 745) {
         docPdf.addPage();
         drawHeader();
-        y = 117;
+        y = 216;
       }
 
-      docPdf.fontSize(7).font("Helvetica").fillColor("#2b2b2b");
-      docPdf.text(formatarDataBR(item.data), 34, y);
-      docPdf.text(item.nomeProfissional || item.profissional || "-", 95, y, { width: 210 });
-      
-      let serv = "Plantão 24h";
-      if (item.tipoDia && item.tipoDia.toLowerCase().includes("feriado")) {
-        serv = "Plantão 24h - Feriado 20%";
-      } else if (item.tipoDia && item.tipoDia !== "Normal") {
-        serv = `Plantão 24h - ${item.tipoDia}`;
-      } else if (item.servico) {
-        serv = item.servico;
+      if (idx % 2 === 1) {
+        docPdf.rect(marginX, y, contentWidth, rowH).fillColor("#f8fafc").fill();
       }
-      docPdf.text(serv, 310, y, { width: 155 });
 
+      const serv = resolverNomeServicoPlantao(item, fatComPaciente);
       const vlr = calcularValorItem(item);
-      docPdf.text(formatarMoeda(vlr), 485, y, { align: "right", width: 75 });
 
-      y += linhaAltura;
-      docPdf.moveTo(28, y - 2).lineTo(567, y - 2).strokeColor("#eceff1").lineWidth(0.5).stroke();
+      docPdf.font("Helvetica").fontSize(8.5).fillColor("#334155");
+      docPdf.text(formatarDataBR(item.data), marginX + 10, y + 6);
+      docPdf.text(item.nomeProfissional || item.profissional || "-", marginX + 95, y + 6, { width: 200 });
+      docPdf.text(serv, marginX + 305, y + 6, { width: 125 });
+      docPdf.text(formatarMoeda(vlr), rightX - 85, y + 6, { align: "right", width: 75 });
+
+      y += rowH;
+      docPdf.moveTo(marginX, y).lineTo(rightX, y).strokeColor("#e2e8f0").lineWidth(0.5).stroke();
+    });
+
+    // Linha de TOTAL (estilo idêntico ao sistema web)
+    if (y > 755) {
+      docPdf.addPage();
+      drawHeader();
+      y = 216;
     }
+    docPdf.rect(marginX, y, contentWidth, 24).fillColor("#f1f5f9").fill();
+    docPdf.moveTo(marginX, y).lineTo(rightX, y).strokeColor("#cbd5e1").lineWidth(0.8).stroke();
+    docPdf.moveTo(marginX, y + 24).lineTo(rightX, y + 24).strokeColor("#cbd5e1").lineWidth(0.8).stroke();
 
-    // Bloco do Total
-    y += 5;
-    if (y > 770) { docPdf.addPage(); drawHeader(); y = 117; }
-    docPdf.rect(387, y, 180, 22).fillColor("#004d40").fill();
-    docPdf.fontSize(8.5).font("Helvetica-Bold").fillColor("#ffffff").text("TOTAL: " + formatarMoeda(fat.valorTotal), 392, y + 6, { align: "center", width: 170 });
+    docPdf.font("Helvetica-Bold").fontSize(9).fillColor("#0f172a");
+    docPdf.text("TOTAL", marginX + 305, y + 8);
+    docPdf.text(formatarMoeda(fat.valorTotal), rightX - 85, y + 8, { align: "right", width: 75 });
 
-    // Rodapé oficial
+    // Rodapé sem quebra de página extra
     const range = docPdf.bufferedPageRange();
     for (let i = range.start; i < range.start + range.count; i++) {
       docPdf.switchToPage(i);
-      docPdf.fontSize(7).font("Helvetica").fillColor("#777777")
-        .text(`VALLIDARE GESTAO MEDICA E AUDITORIA EIRELI   Página ${i + 1} de ${range.count}`, 28, 815, { align: "center", width: 539 });
+      docPdf.font("Helvetica").fontSize(7.5).fillColor("#94a3b8")
+        .text(`VALLIDARE GESTAO MEDICA E AUDITORIA EIRELI • Página ${i + 1} de ${range.count}`, marginX, 795, {
+          align: "center",
+          width: contentWidth,
+          lineBreak: false
+        });
     }
 
     docPdf.end();
@@ -933,10 +1102,13 @@ exports.buscarBoleto = functions.region("southamerica-east1").https.onRequest(as
 
     for (const doc of faturasDocs) {
       const d = doc.data();
-      const pacNome = d.nomePaciente || d.pacienteNome || "";
+      const pacIdTmp = d.idPaciente || d.pacienteId || "";
+      const pacObjTmp = pacientesMap.get(pacIdTmp) || {};
+      const pacNome = d.nomePaciente || d.pacienteNome || pacObjTmp.nome || d.clienteNome || "";
+      const respNomeTmp = pacObjTmp.nomeResponsavel || d.nomeResponsavel || d.pagadorNome || "";
 
-      // Filtro por paciente se fornecido
-      if (termoPaciente && !norm(pacNome).includes(termoPaciente)) {
+      // Filtro por paciente (ou responsavel vinculado) se fornecido
+      if (termoPaciente && !norm(pacNome).includes(termoPaciente) && !norm(respNomeTmp).includes(termoPaciente)) {
         continue;
       }
 
@@ -1025,15 +1197,14 @@ exports.baixarBoleto = functions.region("southamerica-east1").https.onRequest(as
   try {
     let faturaDoc = await db.collection("faturas_pacientes").doc(id).get();
 
-    // Se nao achou por ID direto, tenta por nossoNumero ou codigoSolicitacao
+    // Se nao achou por ID direto, tenta por nossoNumero ou codigoSolicitacao (raiz e cobrancaInter)
     if (!faturaDoc.exists) {
-      const qNosso = await db.collection("faturas_pacientes").where("nossoNumero", "==", id).limit(1).get();
-      if (!qNosso.empty) {
-        faturaDoc = qNosso.docs[0];
-      } else {
-        const qCod = await db.collection("faturas_pacientes").where("codigoSolicitacao", "==", id).limit(1).get();
-        if (!qCod.empty) {
-          faturaDoc = qCod.docs[0];
+      const camposBusca = ["nossoNumero", "cobrancaInter.nossoNumero", "codigoSolicitacao", "cobrancaInter.codigoSolicitacao"];
+      for (const campo of camposBusca) {
+        const q = await db.collection("faturas_pacientes").where(campo, "==", id).limit(1).get();
+        if (!q.empty) {
+          faturaDoc = q.docs[0];
+          break;
         }
       }
     }
@@ -1043,15 +1214,34 @@ exports.baixarBoleto = functions.region("southamerica-east1").https.onRequest(as
     }
 
     const d = faturaDoc.data();
-    const pdfBase64 = d.pdfBase64 || d.cobrancaInter?.pdf || d.pdfBoleto || "";
+    const pdfBase64 =
+      d.pdfBase64 ||
+      d.cobrancaInter?.pdfBase64 ||
+      d.cobrancaInter?.pdf ||
+      d.pdfBoleto ||
+      "";
 
     if (!pdfBase64) {
       return res.status(404).json({ status: "erro", mensagem: "Boleto ainda não gerado" });
     }
 
+    // Resolve nome do paciente para incluir no nome do arquivo
+    let nomePacArquivo = d.nomePaciente || d.pacienteNome || "";
+    const pacIdRef = d.idPaciente || d.pacienteId || "";
+    if (!nomePacArquivo && pacIdRef) {
+      try {
+        const pSnap = await db.collection("pacientes").doc(pacIdRef).get();
+        if (pSnap.exists) nomePacArquivo = pSnap.data().nome || "";
+      } catch (e) {}
+    }
+    const slugPac = nomePacArquivo
+      ? "_" + nomePacArquivo.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-zA-Z0-9]+/g, "_").replace(/^_|_$/g, "")
+      : "";
+    const numBoleto = d.nossoNumero || d.cobrancaInter?.nossoNumero || d.numeroFatura || id;
+
     const pdfBuffer = Buffer.from(pdfBase64.replace(/^data:application\/pdf;base64,/, ""), "base64");
     res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", `inline; filename="boleto_${d.nossoNumero || d.numeroFatura || id}.pdf"`);
+    res.setHeader("Content-Disposition", `inline; filename="Boleto${slugPac}_${numBoleto}.pdf"`);
     return res.send(pdfBuffer);
   } catch (err) {
     return res.status(500).json({ status: "erro", mensagem: err.message });
@@ -1068,6 +1258,87 @@ exports.baixarBoleto = functions.region("southamerica-east1").https.onRequest(as
 // =========================================================================
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const { obterBearerToken, chamadaApiInter } = require("./inter-api");
+
+exports.emitirBoletoInter = onCall({ region: "southamerica-east1", secrets: ["INTER_CERT", "INTER_KEY", "INTER_CLIENT_ID", "INTER_CLIENT_SECRET"] }, async (request) => {
+  const d = request.data || {};
+  const valorNum = Number(parseFloat(String(d.valorNominal ?? d.valor ?? 0).replace(",", ".")).toFixed(2));
+  const dataVenc = String(d.dataVencimento || "").trim();
+  const pag = d.pagador || {};
+  const docLimpo = String(pag.cpfCnpj || d.clienteDocumento || "").replace(/\D/g, "");
+  const nomePag = String(pag.nome || d.clienteNome || "Cliente").trim().substring(0, 100);
+  if (!valorNum || valorNum <= 0 || !dataVenc || docLimpo.length < 11) {
+    throw new HttpsError("invalid-argument", "Dados obrigatorios invalidos (valor, vencimento ou CPF/CNPJ).");
+  }
+  const semMulta30 = d.semMulta30Dias !== false;
+  const numDias = semMulta30 ? 30 : (Number(d.numDiasAgenda) || 60);
+  const seuNum = String(d.seuNumero || d.faturaId || ("FAT" + Date.now())).replace(/[^a-zA-Z0-9-]/g, "").substring(0, 15);
+  const cepLimpo = String(pag.cep || "22250040").replace(/\D/g, "").padEnd(8, "0").substring(0, 8);
+  const payload = {
+    seuNumero: seuNum,
+    valorNominal: valorNum,
+    dataVencimento: dataVenc,
+    numDiasAgenda: numDias,
+    pagador: {
+      cpfCnpj: docLimpo,
+      tipoPessoa: docLimpo.length > 11 ? "JURIDICA" : "FISICA",
+      nome: nomePag,
+      endereco: String(pag.endereco || "Rua Principal").substring(0, 100),
+      bairro: String(pag.bairro || "Centro").substring(0, 60),
+      cidade: String(pag.cidade || "Rio de Janeiro").substring(0, 60),
+      uf: String(pag.uf || "RJ").substring(0, 2).toUpperCase(),
+      cep: cepLimpo
+    },
+    mensagem: {
+      linha1: String(d.mensagem || d.descricao || ("Cobranca Ref. " + seuNum)).substring(0, 78),
+      ...(semMulta30 ? { linha2: "Recebimento autorizado sem multa/juros em ate 30 dias." } : {})
+    }
+  };
+  if (semMulta30) {
+    payload.multa = { codigo: "NAOTEMMULTA" };
+    payload.mora = { codigo: "ISENTO" };
+  }
+  const token = await obterBearerToken();
+  const resp = await chamadaApiInter("POST", "/cobranca/v3/cobrancas", payload, token);
+  if (!resp.success) {
+    const msg = resp.data?.detail || resp.data?.title || resp.data?.mensagem || JSON.stringify(resp.data);
+    throw new HttpsError("internal", "Erro Banco Inter: " + msg);
+  }
+  const codSol = resp.data?.codigoSolicitacao || "";
+  let nossoNumero = resp.data?.nossoNumero || "";
+  let linhaDigitavel = resp.data?.linhaDigitavel || "";
+  let codigoBarras = resp.data?.codigoBarras || "";
+  let pixCopiaECola = resp.data?.pixCopiaECola || "";
+  let pdfBase64 = null;
+  if (codSol) {
+    await new Promise(r => setTimeout(r, 1500));
+    const det = await chamadaApiInter("GET", `/cobranca/v3/cobrancas/${codSol}`, null, token);
+    if (det.success) {
+      const b = det.data?.boleto || det.data?.cobranca || det.data || {};
+      const p = det.data?.pix || det.data || {};
+      nossoNumero = b.nossoNumero || nossoNumero;
+      linhaDigitavel = b.linhaDigitavel || linhaDigitavel;
+      codigoBarras = b.codigoBarras || codigoBarras;
+      pixCopiaECola = p.pixCopiaECola || pixCopiaECola;
+    }
+    const pdfResp = await chamadaApiInter("GET", `/cobranca/v3/cobrancas/${codSol}/pdf`, null, token);
+    if (pdfResp.success) {
+      pdfBase64 = pdfResp.data?.pdf || pdfResp.data?.pdfBase64 || null;
+    }
+  }
+  return {
+    sucesso: true,
+    codigoSolicitacao: codSol,
+    nossoNumero,
+    linhaDigitavel,
+    codigoBarras,
+    pixCopiaECola,
+    pdfBase64,
+    valorNominal: valorNum,
+    dataVencimento: dataVenc,
+    semMulta30Dias: semMulta30,
+    situacaoInter: "A_RECEBER"
+  };
+});
 
 exports.consultarStatusBoletoInter = onCall({ region: "southamerica-east1", secrets: ["INTER_CERT", "INTER_KEY", "INTER_CLIENT_ID", "INTER_CLIENT_SECRET"] }, async (request) => {
   const { codigoSolicitacao, nossoNumero, faturaId } = request.data || {};
@@ -1364,19 +1635,53 @@ exports.salvarProfissionalComAnexos = functions.region("southamerica-east1").run
   if (!auth(req, res)) return;
 
   try {
-    const { dados, anexos } = req.body || {};
+    const { dados, anexos, operacaoSolicitada, profissionalIdExistente } = req.body || {};
     const dp = dados?.dadosPessoais || {};
     const end = dados?.endereco || {};
     const fin = dados?.financeiro || {};
 
-    const cpfDigitos = String(dp.cpfSomenteDigitos || dp.cpf || "").replace(/\D/g, "");
+    let cpfDigitos = String(dp.cpfSomenteDigitos || dp.cpf || "").replace(/\D/g, "");
+    let matches = [];
+
+    if (profissionalIdExistente) {
+      const snapProfId = await db.collection("profissionais").doc(String(profissionalIdExistente)).get();
+      if (snapProfId.exists) {
+        const pd = snapProfId.data() || {};
+        matches = [{ id: snapProfId.id, ref: snapProfId.ref, data: pd }];
+        if (cpfDigitos.length !== 11) {
+          cpfDigitos = String(pd.cpf || "").replace(/\D/g, "");
+        }
+      }
+    }
+
+    if (matches.length === 0 && cpfDigitos.length !== 11 && operacaoSolicitada === "atualizar" && dp.nomeCompleto) {
+      const termoProf = norm(dp.nomeCompleto);
+      const allProfs = await db.collection("profissionais").get();
+      for (const d of allProfs.docs) {
+        const pd = d.data() || {};
+        if (norm(pd.nome || pd.nomeCompleto).includes(termoProf)) {
+          matches.push({ id: d.id, ref: d.ref, data: pd });
+        }
+      }
+      if (matches.length === 1) {
+        cpfDigitos = String(matches[0].data.cpf || "").replace(/\D/g, "");
+      } else if (matches.length > 1) {
+        return res.status(409).json({
+          status: "erro_duplicidade",
+          mensagem: `Encontrados ${matches.length} profissionais com nome semelhante a "${dp.nomeCompleto}". Informe o CPF para atualizar com segurança.`
+        });
+      }
+    }
+
     if (cpfDigitos.length !== 11) {
-      return res.status(400).json({ status: "erro", mensagem: "CPF obrigatório com 11 dígitos para gravação segura." });
+      return res.status(400).json({ status: "erro", mensagem: "CPF obrigatório com 11 dígitos (ou nome exato de profissional já cadastrado) para gravação segura." });
     }
     const cpfFormatado = formatarCPF(cpfDigitos);
 
     // TRAVA DUPLA: Reconsulta o CPF no Firestore no instante exato da gravação
-    const matches = await buscarProfissionaisPorCpf(cpfDigitos);
+    if (matches.length === 0) {
+      matches = await buscarProfissionaisPorCpf(cpfDigitos);
+    }
     if (matches.length > 1) {
       return res.status(409).json({
         status: "erro_duplicidade",
@@ -1526,6 +1831,505 @@ const nomeFinal = formatarNomeProprioBR(limparVal(dp.nomeCompleto)) || oldData.n
     });
   } catch (err) {
     console.error("[salvarProfissionalComAnexos] Erro:", err);
+    return res.status(500).json({ status: "erro", mensagem: err.message });
+  }
+});
+
+// 9. salvarPacienteComAnexos (Suporta novo cadastro e atualização com múltiplos responsáveis/telefones)
+exports.salvarPacienteComAnexos = functions.region("southamerica-east1").https.onRequest(async (req, res) => {
+  if (req.method !== "POST") return res.status(405).json({ erro: "Use POST" });
+  if (!auth(req, res)) return;
+
+  try {
+    const { dados, anexos, operacaoSolicitada, pacienteIdExistente } = req.body || {};
+    if (!dados || !dados.paciente || !dados.paciente.nomeCompleto) {
+      return res.status(400).json({ status: "erro", mensagem: "Nome completo do paciente é obrigatório." });
+    }
+
+    const pac = dados.paciente || {};
+    const resp = dados.responsavel || {};
+    const esc = dados.escala || {};
+    const end = dados.endereco || {};
+    const listaAnexos = Array.isArray(anexos) ? anexos : [];
+
+    const formatarNome = (str) => {
+      if (!str || /^n[ãa]o informado$/i.test(String(str).trim())) return "";
+      const min = new Set(["da", "das", "de", "do", "dos", "e"]);
+      return String(str).trim().toLowerCase().split(/\s+/)
+        .map((p, i) => (i > 0 && min.has(p) ? p : p.charAt(0).toUpperCase() + p.slice(1)))
+        .join(" ");
+    };
+
+    const limpar = (val) => (!val || /^n[ãa]o informado$/i.test(String(val).trim()) ? "" : String(val).trim());
+
+    const normalizarData = (dt) => {
+      const s = limpar(dt);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+      const m = s.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+      return m ? `${m[3]}-${m[2]}-${m[1]}` : "";
+    };
+
+    const nomeFormatado = formatarNome(pac.nomeCompleto);
+    let docRef = null;
+    let docAtual = null;
+    let isAtualizacao = false;
+
+    if (pacienteIdExistente) {
+      const snapId = await db.collection("pacientes").doc(String(pacienteIdExistente)).get();
+      if (snapId.exists) {
+        docRef = snapId.ref;
+        docAtual = snapId.data();
+        isAtualizacao = true;
+      }
+    }
+
+    if (!docRef && operacaoSolicitada === "atualizar") {
+      const termoBusca = norm(nomeFormatado);
+      const allSnap = await db.collection("pacientes").get();
+      for (const d of allSnap.docs) {
+        const pd = d.data();
+        if (norm(pd.nome || pd.nomeCompleto) === termoBusca || norm(pd.nome || pd.nomeCompleto).includes(termoBusca)) {
+          docRef = d.ref;
+          docAtual = pd;
+          isAtualizacao = true;
+          break;
+        }
+      }
+      if (!docRef) {
+        return res.status(404).json({ status: "erro", mensagem: `Paciente "${nomeFormatado}" não encontrado para atualização.` });
+      }
+    }
+
+    const pacienteId = isAtualizacao ? docRef.id : `pac-${Date.now()}`;
+    if (!docRef) docRef = db.collection("pacientes").doc(pacienteId);
+
+    const bucket = admin.storage().bucket();
+    const anexosSalvos = [];
+
+    for (let i = 0; i < listaAnexos.length; i++) {
+      const a = listaAnexos[i];
+      if (!a || !a.base64) continue;
+      const b64 = String(a.base64).replace(/^data:[^;]+;base64,/, "");
+      const buf = Buffer.from(b64, "base64");
+      const nomeLimpo = String(a.nomeArquivo || `anexo_${i + 1}.pdf`).replace(/[^a-zA-Z0-9._-]/g, "_");
+      const storagePath = `pacientes/${pacienteId}/documentos/${Date.now()}_${i}_${nomeLimpo}`;
+      const file = bucket.file(storagePath);
+
+      await file.save(buf, {
+        metadata: { contentType: a.mimeType || "application/pdf" },
+        public: true
+      });
+
+      const urlPublica = `https://storage.googleapis.com/${bucket.name}/${storagePath}`;
+      const agoraDoc = new Date().toISOString();
+      anexosSalvos.push({
+        id: `doc-${Date.now()}-${i}`,
+        nome: a.nomeArquivo || nomeLimpo,
+        nomeArquivo: a.nomeArquivo || nomeLimpo,
+        tipo: a.tipo || "Documento",
+        categoria: a.tipo || "Documento",
+        descricao: a.descricaoCurta || a.nomeArquivo || nomeLimpo,
+        url: urlPublica,
+        arquivo: urlPublica,
+        storagePath,
+        data: agoraDoc,
+        adicionadoEm: agoraDoc
+      });
+    }
+
+    const novosAdicionais = (Array.isArray(resp.responsaveisAdicionais) ? resp.responsaveisAdicionais : [])
+      .filter(r => r && (limpar(r.nome) || limpar(r.telefone)))
+      .map(r => ({
+        nome: formatarNome(r.nome),
+        telefone: limpar(r.telefone),
+        telefone2: limpar(r.telefone2),
+        parentesco: limpar(r.parentesco)
+      }));
+
+    const agoraIso = new Date().toISOString();
+
+    if (isAtualizacao && docAtual) {
+      const adicionaisAtuais = Array.isArray(docAtual.responsaveisAdicionais) ? docAtual.responsaveisAdicionais : [];
+      const adicionaisMesclados = [...adicionaisAtuais];
+      for (const novo of novosAdicionais) {
+        const idxExist = adicionaisMesclados.findIndex(
+          e => norm(e.nome) === norm(novo.nome) && (norm(e.nome) !== "" || e.telefone === novo.telefone)
+        );
+        if (idxExist >= 0) {
+          adicionaisMesclados[idxExist] = {
+            nome: novo.nome || adicionaisMesclados[idxExist].nome,
+            telefone: novo.telefone || adicionaisMesclados[idxExist].telefone,
+            telefone2: novo.telefone2 || adicionaisMesclados[idxExist].telefone2 || "",
+            parentesco: novo.parentesco || adicionaisMesclados[idxExist].parentesco || ""
+          };
+        } else {
+          adicionaisMesclados.push(novo);
+        }
+      }
+
+      const docsMesclados = [...(Array.isArray(docAtual.documentos) ? docAtual.documentos : []), ...anexosSalvos];
+      const updatePayload = {
+        updatedAt: agoraIso,
+        responsaveisAdicionais: adicionaisMesclados,
+        documentos: docsMesclados,
+        anexos: docsMesclados
+      };
+
+      if (limpar(resp.nome)) updatePayload.nomeResponsavel = formatarNome(resp.nome);
+      if (limpar(resp.telefone1)) updatePayload.telefoneResponsavel = limpar(resp.telefone1);
+      if (limpar(resp.telefone2)) updatePayload.telefoneResponsavel2 = limpar(resp.telefone2);
+      if (limpar(resp.parentesco)) updatePayload.parentescoResponsavel = limpar(resp.parentesco);
+
+      await docRef.set(updatePayload, { merge: true });
+
+      return res.status(200).json({
+        status: "sucesso",
+        operacao: "atualizado",
+        id: pacienteId,
+        nome: docAtual.nome || nomeFormatado,
+        totalResponsaveisAdicionais: adicionaisMesclados.length,
+        anexosAdicionados: anexosSalvos.length
+      });
+    }
+
+    const bairroLimpo = limpar(end.bairro);
+    const docPaciente = {
+      id: pacienteId,
+      nome: nomeFormatado,
+      nomeCompleto: nomeFormatado,
+      cpf: limpar(pac.cpf),
+      dataNascimento: normalizarData(pac.dataNascimento) || limpar(pac.dataNascimento),
+      telefone: limpar(pac.telefone),
+      email: limpar(resp.emailFaturamento) || limpar(pac.email),
+      altura: limpar(pac.altura),
+      peso: limpar(pac.peso),
+      bairro: bairroLimpo,
+      status: "Ativo",
+      desativadoEm: null,
+      desativadoMotivo: null,
+      nomeResponsavel: formatarNome(resp.nome),
+      telefoneResponsavel: limpar(resp.telefone1),
+      telefoneResponsavel2: limpar(resp.telefone2),
+      parentescoResponsavel: limpar(resp.parentesco),
+      responsaveisAdicionais: novosAdicionais,
+      endereco: {
+        rua: limpar(end.logradouro),
+        logradouro: limpar(end.logradouro),
+        numero: limpar(end.numero),
+        complemento: limpar(end.complemento),
+        bairro: bairroLimpo,
+        cidade: limpar(end.cidade) || "Rio de Janeiro",
+        estado: (limpar(end.uf) || "RJ").toUpperCase(),
+        uf: (limpar(end.uf) || "RJ").toUpperCase(),
+        cep: limpar(end.cep)
+      },
+      informacoesMedicas: {
+        diagnostico: limpar(esc.observacoesClinicas),
+        alergias: "",
+        medicacoes: "",
+        observacoes: limpar(esc.observacoesClinicas),
+        historico: limpar(esc.observacoesClinicas)
+          ? [{
+              data: new Date().toLocaleDateString("pt-BR"),
+              profissional: "Admissão / Triagem",
+              descricao: limpar(esc.observacoesClinicas),
+              status: "Registrado"
+            }]
+          : []
+      },
+      planoAtendimento: {
+        tipoEscala: limpar(esc.tipoEscalaPrincipal) || "Plantão 24h",
+        horarioInicio: limpar(esc.horarioInicio) || "07:00",
+        escalasAdicionais: Array.isArray(esc.escalasAdicionais) ? esc.escalasAdicionais : []
+      },
+      dadosPagamento: {
+        responsavelPagamento: limpar(resp.responsavelPagamento),
+        cpfCnpjPagador: limpar(resp.cpfCnpjPagador),
+        envioFatura: limpar(resp.envioFatura),
+        whatsappFaturamento: limpar(resp.whatsappFaturamento),
+        emailFaturamento: limpar(resp.emailFaturamento)
+      },
+      documentos: anexosSalvos,
+      anexos: anexosSalvos,
+      createdAt: agoraIso,
+      criadoEm: agoraIso,
+      origemCadastro: "Teco Bot"
+    };
+
+    await docRef.set(docPaciente);
+
+    return res.status(200).json({
+      status: "sucesso",
+      operacao: "cadastrado",
+      id: pacienteId,
+      nome: docPaciente.nome,
+      totalResponsaveisAdicionais: novosAdicionais.length,
+      anexosAdicionados: anexosSalvos.length
+    });
+  } catch (err) {
+    console.error("Erro em salvarPacienteComAnexos:", err);
+    return res.status(500).json({ status: "erro", mensagem: err.message });
+  }
+});
+
+// 10. migrarPacienteExistente (Corrige documento pac-1796233485015 e limpa duplicidade em profissionais)
+exports.migrarPacienteExistente = functions.region("southamerica-east1").https.onRequest(async (req, res) => {
+  if (!auth(req, res)) return;
+  try {
+    const pacRef = db.collection("pacientes").doc("pac-1796233485015");
+    const snap = await pacRef.get();
+    let atualizado = false;
+    if (snap.exists) {
+      const d = snap.data();
+      const nomeCerto = d.nome || d.nomeCompleto || "Maria da Gloria Reis de Figueiredo";
+      await pacRef.set({
+        ...d,
+        nome: nomeCerto,
+        nomeCompleto: nomeCerto,
+        bairro: d.bairro || d.endereco?.bairro || "",
+        email: d.email || d.faturamento?.emailFaturamento || "",
+        nomeResponsavel: d.nomeResponsavel || d.responsavelPrincipal?.nome || "",
+        telefoneResponsavel: d.telefoneResponsavel || d.responsavelPrincipal?.telefone1 || "",
+        telefoneResponsavel2: d.telefoneResponsavel2 || d.responsavelPrincipal?.telefone2 || "",
+        parentescoResponsavel: d.parentescoResponsavel || d.responsavelPrincipal?.parentesco || "",
+        informacoesMedicas: d.informacoesMedicas || { diagnostico: "", observacoes: "" },
+        planoAtendimento: d.planoAtendimento || { tipoEscala: d.tipoEscalaPrincipal || "Plantão 24h", horarioInicio: d.horarioInicio || "09:00" },
+        dadosPagamento: d.dadosPagamento || d.faturamento || {},
+        createdAt: d.createdAt || d.criadoEm || new Date().toISOString()
+      }, { merge: true });
+      atualizado = true;
+    }
+
+    const profSnap = await db.collection("profissionais").get();
+    const removidos = [];
+    for (const pDoc of profSnap.docs) {
+      const pd = pDoc.data();
+      const n = String(pd.nome || pd.nomeCompleto || "").toLowerCase();
+      if (n.includes("maria da gloria reis de figueiredo")) {
+        await pDoc.ref.delete();
+        removidos.push(pDoc.id);
+      }
+    }
+
+    return res.status(200).json({ status: "sucesso", pacienteAtualizado: atualizado, profissionaisRemovidos: removidos });
+  } catch (err) {
+    return res.status(500).json({ status: "erro", mensagem: err.message });
+  }
+});
+
+
+// =========================================================================
+// RECONCILIACAO COMPLETA: BANCO INTER V3 + COLECAO FATURAS -> FATURAS_PACIENTES
+// =========================================================================
+exports.reconciliarBoletosInter = onRequest({
+  region: "southamerica-east1",
+  timeoutSeconds: 300,
+  memory: "512MiB",
+  secrets: ["INTER_CERT", "INTER_KEY", "INTER_CLIENT_ID", "INTER_CLIENT_SECRET"]
+}, async (req, res) => {
+  if (!auth(req, res)) return;
+
+  try {
+    const pacSnap = await db.collection("pacientes").get();
+    const pacById = new Map();
+    const pacList = [];
+    pacSnap.forEach(p => {
+      const d = { id: p.id, ...p.data() };
+      pacById.set(p.id, d);
+      pacList.push(d);
+    });
+
+    const fatPacSnap = await db.collection("faturas_pacientes").get();
+    const faturasPac = fatPacSnap.docs.map(d => ({ id: d.id, ref: d.ref, ...d.data() }));
+
+    const faturasLegadoSnap = await db.collection("faturas").get();
+    const faturasLegado = faturasLegadoSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+
+    // 1. Consulta cobrancas recentes na API v3 do Banco Inter (ultimos 90 dias)
+    const token = await obterBearerToken();
+    const hoje = new Date();
+    const inicio = new Date(hoje.getTime() - 90 * 24 * 60 * 60 * 1000);
+    const fmt = (dt) => dt.toISOString().split("T")[0];
+
+    let cobrancasInter = [];
+    try {
+      const respInter = await chamadaApiInter(
+        "GET",
+        `/cobranca/v3/cobrancas?dataInicial=${fmt(inicio)}&dataFinal=${fmt(hoje)}&itensPorPagina=100`,
+        null,
+        token
+      );
+      const body = respInter.data || respInter;
+      cobrancasInter = body.cobrancas || body.content || (Array.isArray(body) ? body : []);
+    } catch (eInter) {
+      console.warn("[reconciliarBoletosInter] Aviso ao listar cobrancas Inter:", eInter.message);
+    }
+
+    const logVinculos = [];
+    const naoVinculados = [];
+
+    // Helper para baixar PDF da cobranca no Inter
+    const baixarPdfInter = async (codSol) => {
+      if (!codSol) return null;
+      try {
+        const pdfResp = await chamadaApiInter("GET", `/cobranca/v3/cobrancas/${codSol}/pdf`, null, token);
+        const pData = pdfResp.data || pdfResp;
+        return pData.pdf || pData.pdfBase64 || (typeof pData === "string" ? pData : null);
+      } catch (e) {
+        return null;
+      }
+    };
+
+    // Consolida todas as fontes de cobranca (colecao 'faturas' + API v3 Inter)
+    const fontes = [];
+
+    for (const fl of faturasLegado) {
+      const c = fl.cobrancaInter || {};
+      const codSol = (fl.codigoSolicitacao || c.codigoSolicitacao || "").trim();
+      const nosso = (fl.nossoNumero || c.nossoNumero || "").trim();
+      if (codSol || nosso || fl.linhaDigitavel || c.linhaDigitavel) {
+        fontes.push({
+          origem: "colecao_faturas",
+          codSol,
+          nosso,
+          linhaDigitavel: fl.linhaDigitavel || c.linhaDigitavel || "",
+          pixCopiaECola: fl.pixCopiaECola || c.pixCopiaECola || "",
+          pdfBase64: fl.pdfBase64 || c.pdfBase64 || c.pdf || null,
+          valor: Number(fl.valor ?? c.valor ?? 0),
+          pagadorNome: fl.clienteNome || "",
+          pagadorDoc: (fl.clienteDocumento || "").replace(/\D/g, ""),
+          vencimento: fl.dataVencimento || c.dataVencimento || "",
+          situacao: fl.status || c.status || "EMITIDO"
+        });
+      }
+    }
+
+    for (const item of cobrancasInter) {
+      const cob = item.cobranca || item;
+      const bol = item.boleto || cob.boleto || {};
+      const pix = item.pix || cob.pix || {};
+      const pag = cob.pagador || item.pagador || {};
+      const codSol = (cob.codigoSolicitacao || item.codigoSolicitacao || "").trim();
+      const nosso = (bol.nossoNumero || cob.nossoNumero || "").trim();
+      if (!codSol && !nosso) continue;
+
+      fontes.push({
+        origem: "api_inter_v3",
+        codSol,
+        nosso,
+        linhaDigitavel: bol.linhaDigitavel || cob.linhaDigitavel || "",
+        pixCopiaECola: pix.pixCopiaECola || cob.pixCopiaECola || "",
+        pdfBase64: null,
+        valor: Number(cob.valorNominal ?? cob.valor ?? 0),
+        pagadorNome: pag.nome || "",
+        pagadorDoc: (pag.cpfCnpj || "").replace(/\D/g, ""),
+        vencimento: cob.dataVencimento || "",
+        situacao: cob.situacao || "A_RECEBER"
+      });
+    }
+
+    for (const src of fontes) {
+      // 1. Tenta achar fatura_paciente pelo codigoSolicitacao ou nossoNumero
+      let alvo = faturasPac.find(fp => {
+        const c = fp.cobrancaInter || {};
+        return (src.codSol && (fp.codigoSolicitacao === src.codSol || c.codigoSolicitacao === src.codSol)) ||
+               (src.nosso && (fp.nossoNumero === src.nosso || c.nossoNumero === src.nosso));
+      });
+
+      // 2. Se nao achou, cruza por nome do paciente, nome do responsavel ou CPF + valor aproximado
+      if (!alvo) {
+        const nomeNorm = norm(src.pagadorNome);
+        const candidatos = faturasPac.filter(fp => {
+          const pObj = pacById.get(fp.idPaciente || fp.pacienteId || "") ||
+                       pacList.find(p => norm(p.nome) === norm(fp.nomePaciente || fp.pacienteNome || "")) || {};
+          const nomePac = norm(fp.nomePaciente || fp.pacienteNome || pObj.nome || "");
+          const nomeResp = norm(pObj.nomeResponsavel || pObj.responsavelFinanceiro?.nome || fp.nomeResponsavel || "");
+          const cpfPac = String(pObj.cpf || "").replace(/\D/g, "");
+          const cpfResp = String(pObj.cpfResponsavel || pObj.responsavelFinanceiro?.cpf || "").replace(/\D/g, "");
+
+          const batePessoa =
+            (nomeNorm && (nomePac.includes(nomeNorm) || nomeNorm.includes(nomePac) || (nomeResp && (nomeResp.includes(nomeNorm) || nomeNorm.includes(nomeResp))))) ||
+            (src.pagadorDoc && (src.pagadorDoc === cpfPac || src.pagadorDoc === cpfResp));
+
+          if (!batePessoa) return false;
+          const vFat = Number(fp.valorTotalFatura ?? fp.valorTotal ?? 0);
+          return src.valor > 0 ? Math.abs(vFat - src.valor) <= 2.0 : true;
+        });
+
+        if (candidatos.length > 0) {
+          // Prioriza faturas que ainda estao sem boleto
+          alvo = candidatos.find(c => !c.nossoNumero && !c.cobrancaInter?.nossoNumero) || candidatos[0];
+        }
+      }
+
+      if (!alvo) {
+        naoVinculados.push({
+          origem: src.origem,
+          pagador: src.pagadorNome,
+          valor: src.valor,
+          nossoNumero: src.nosso,
+          codigoSolicitacao: src.codSol,
+          vencimento: src.vencimento
+        });
+        continue;
+      }
+
+      const cAtual = alvo.cobrancaInter || {};
+      let pdfFinal = alvo.pdfBase64 || cAtual.pdfBase64 || cAtual.pdf || src.pdfBase64 || null;
+      if (!pdfFinal && src.codSol) {
+        pdfFinal = await baixarPdfInter(src.codSol);
+      }
+
+      const pObj = pacById.get(alvo.idPaciente || alvo.pacienteId || "") ||
+                   pacList.find(p => norm(p.nome) === norm(alvo.nomePaciente || alvo.pacienteNome || "")) || {};
+      const nomePacienteFinal = alvo.nomePaciente || alvo.pacienteNome || pObj.nome || src.pagadorNome || "";
+
+      const cobrancaAtualizada = {
+        ...cAtual,
+        nossoNumero: src.nosso || cAtual.nossoNumero || alvo.nossoNumero || "",
+        codigoSolicitacao: src.codSol || cAtual.codigoSolicitacao || alvo.codigoSolicitacao || "",
+        linhaDigitavel: src.linhaDigitavel || cAtual.linhaDigitavel || alvo.linhaDigitavel || "",
+        pixCopiaECola: src.pixCopiaECola || cAtual.pixCopiaECola || alvo.pixCopiaECola || "",
+        pdfBase64: pdfFinal || null,
+        dataVencimento: src.vencimento || cAtual.dataVencimento || alvo.dataVencimento || "",
+        valor: src.valor || cAtual.valor || Number(alvo.valorTotal ?? 0),
+        status: src.situacao || cAtual.status || "EMITIDO"
+      };
+
+      const updatePayload = {
+        cobrancaInter: cobrancaAtualizada,
+        nossoNumero: cobrancaAtualizada.nossoNumero,
+        codigoSolicitacao: cobrancaAtualizada.codigoSolicitacao,
+        linhaDigitavel: cobrancaAtualizada.linhaDigitavel,
+        pixCopiaECola: cobrancaAtualizada.pixCopiaECola,
+        situacaoInter: cobrancaAtualizada.status
+      };
+      if (pdfFinal) updatePayload.pdfBase64 = pdfFinal;
+      if (nomePacienteFinal && !alvo.nomePaciente) updatePayload.nomePaciente = nomePacienteFinal;
+
+      await alvo.ref.update(updatePayload);
+      Object.assign(alvo, updatePayload);
+
+      logVinculos.push({
+        faturaId: alvo.id,
+        paciente: nomePacienteFinal,
+        pagadorInter: src.pagadorNome,
+        nossoNumero: cobrancaAtualizada.nossoNumero,
+        temPdf: Boolean(pdfFinal),
+        origem: src.origem
+      });
+    }
+
+    return res.json({
+      status: "sucesso",
+      totalCobrancasInterApi: cobrancasInter.length,
+      totalFaturasLegado: faturasLegado.length,
+      totalReconciliados: logVinculos.length,
+      reconciliados: logVinculos,
+      naoVinculados
+    });
+  } catch (err) {
+    console.error("[reconciliarBoletosInter] Erro:", err);
     return res.status(500).json({ status: "erro", mensagem: err.message });
   }
 });

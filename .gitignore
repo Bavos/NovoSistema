@@ -23,3 +23,7 @@ functions/.env
 # Variaveis locais de ambiente
 .env
 **/.env
+
+*.bak*
+functions/audit.js
+functions/auditar_boletos.js

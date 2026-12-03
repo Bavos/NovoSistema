@@ -175,6 +175,7 @@ export interface Paciente {
   telefoneResponsavel: string;
   telefoneResponsavel2?: string;
   parentescoResponsavel?: string;
+  responsaveisAdicionais?: Array<{ nome: string; telefone: string; telefone2?: string; parentesco?: string }>;
   email: string;
   telefone?: string;
   altura?: string;

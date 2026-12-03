@@ -1198,7 +1198,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
 
     try {
-      await setDoc(doc(db, 'pacientes', id), fullPaciente);
+      await setDoc(doc(db, 'pacientes', id), sanitizarParaFirestore(fullPaciente));
       setPacientes((prev) => [fullPaciente, ...prev]);
       await addAuditLog('CREATE', 'pacientes', id, `Paciente criado: ${fullPaciente.nome}`);
       fetchCounts();
@@ -1212,6 +1212,21 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   };
 
+const sanitizarParaFirestore = (obj: any): any => {
+  if (Array.isArray(obj)) {
+    return obj.map(sanitizarParaFirestore);
+  }
+  if (obj !== null && typeof obj === 'object' && !(obj instanceof Date)) {
+    return Object.entries(obj).reduce((acc, [k, v]) => {
+      if (v !== undefined) {
+        acc[k] = sanitizarParaFirestore(v);
+      }
+      return acc;
+    }, {} as Record<string, any>);
+  }
+  return obj;
+};
+
   const updatePaciente = async (updatedPac: Paciente, skipNotification?: boolean) => {
     if (isQuotaExceeded) {
       const updatedList = pacientes.map((p) => (p.id === updatedPac.id ? updatedPac : p));
@@ -1224,7 +1239,7 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
 
     try {
-      await setDoc(doc(db, 'pacientes', updatedPac.id), updatedPac);
+      await setDoc(doc(db, 'pacientes', updatedPac.id), sanitizarParaFirestore(updatedPac));
       setPacientes((prev) =>
         prev.map((p) => (p.id === updatedPac.id ? updatedPac : p))
       );
