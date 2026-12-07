@@ -2895,16 +2895,27 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
                             if (bruto?.seconds) return new Date(bruto.seconds * 1000).toISOString().slice(0, 10);
                             return "";
                           };
-                          const folhasPeriodo = (folhasPagamento || []).filter((fl: any) => {
+                          const folhasDoProf = (folhasPagamento || []).filter((fl: any) => {
                             const profIdFolha = fl.idProfissional || fl.profissionalId || fl.id;
                             const nomeFolha = normStr(fl.nomeProfissional || fl.nome);
                             const okProf = cnabProfissionaisSelecionados.includes(profIdFolha) || (nomeFolha && nomesSelecionados.has(nomeFolha));
+                            return okProf && Number(fl.valorLiquidoReceber || 0) > 0;
+                          });
+                          const folhasPeriodo = folhasDoProf.filter((fl: any) => {
                             const dtRef = extrairDataISO(fl);
-                            const okData = dtRef ? (dtRef >= dataInicial && dtRef <= dataFinal) : (fl.periodoApurado?.inicio >= dataInicial && fl.periodoApurado?.fim <= dataFinal);
-                            return okProf && okData && Number(fl.valorLiquidoReceber || 0) > 0;
+                            if (dtRef && dtRef >= dataInicial && dtRef <= dataFinal) return true;
+                            if (fl.periodoApurado?.inicio && fl.periodoApurado?.fim) {
+                              return fl.periodoApurado.inicio <= dataFinal && fl.periodoApurado.fim >= dataInicial;
+                            }
+                            return false;
                           });
                           if (folhasPeriodo.length === 0) {
-                            toast.error("Nenhuma folha fechada encontrada para o(s) profissional(is) e período de emissão selecionados.");
+                            const datasDisp = folhasDoProf.map((fl: any) => extrairDataISO(fl) || fl.periodoApurado?.fim || "sem data").join(", ");
+                            alert(
+                              folhasDoProf.length > 0
+                                ? `Folha encontrada para o(s) profissional(is), mas fora do período (${dataInicial} a ${dataFinal}). Datas disponíveis na folha: ${datasDisp}`
+                                : "Nenhuma folha fechada encontrada no sistema para o(s) profissional(is) selecionado(s). Verifique se a folha já foi fechada na aba Pagamento (Profissional)."
+                            );
                             return;
                           }
                           setShowCnabDropdown(false);
