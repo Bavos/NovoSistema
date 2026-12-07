@@ -348,6 +348,19 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
   const [isProcessingFolha, setIsProcessingFolha] = useState(false);
   const [folhaSuccess, setFolhaSuccess] = useState<boolean | null>(null);
   const [isModalCnabOpen, setIsModalCnabOpen] = useState<boolean>(false);
+  const getBankCode = (bName?: string): string => {
+    if (!bName) return "077";
+    const clean = bName.toUpperCase();
+    if (clean.includes("INTER")) return "077";
+    if (clean.includes("BRADESCO")) return "237";
+    if (clean.includes("ITAU") || clean.includes("ITAÚ")) return "341";
+    if (clean.includes("SANTANDER")) return "033";
+    if (clean.includes("BRASIL") || clean.includes("BB")) return "001";
+    if (clean.includes("CAIXA")) return "104";
+    if (clean.includes("NUBANK") || clean.includes("NU ")) return "260";
+    const match = bName.replace(/\D/g, "");
+    return match.length >= 3 ? match.substring(0, 3) : "077";
+  };
   const [cnabItensModal, setCnabItensModal] = useState<any[]>([]);
   const [cnabDataAgendamento, setCnabDataAgendamento] = useState<string>(() => obterProximoDia10());
   const [cnabConvenio, setCnabConvenio] = useState<string>("");
