@@ -369,6 +369,7 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
   const [folhaResultData, setFolhaResultData] = useState<any | null>(null);
   const [cnabProfissionaisSelecionados, setCnabProfissionaisSelecionados] = useState<string[]>([]);
   const [showCnabDropdown, setShowCnabDropdown] = useState(false);
+  const [cnabBuscaNome, setCnabBuscaNome] = useState<string>('');
   const [meiProfissionaisSelecionados, setMeiProfissionaisSelecionados] = useState<string[]>([]);
   const [referenciaMes, setReferenciaMes] = useState<number>(() => new Date().getMonth() + 1);
   const [referenciaAno, setReferenciaAno] = useState<number>(() => new Date().getFullYear());
@@ -2762,18 +2763,36 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
                           
                           {showCnabDropdown && (
                             <div className="absolute z-[999] left-0 top-full mt-1 w-full bg-white border border-slate-200 rounded-xl shadow-xl p-3 min-w-[280px] max-h-[300px] overflow-y-auto">
+                              {/* Campo de Busca pelo Nome */}
+                              <div className="pb-2">
+                                <input
+                                  type="text"
+                                  value={cnabBuscaNome}
+                                  onChange={(e) => setCnabBuscaNome(e.target.value)}
+                                  placeholder="🔍 Buscar profissional pelo nome ou CPF..."
+                                  className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:border-emerald-500"
+                                />
+                              </div>
+
                               {/* Opções de Seleção Rápida */}
                               <div className="flex gap-2 pb-2 border-b border-slate-100 justify-between items-center text-[10px]">
                                 <button
                                   type="button"
-                                  onClick={() => setCnabProfissionaisSelecionados(activeProfissionais.map(p => p.id))}
+                                  onClick={() => {
+                                    const q = cnabBuscaNome.trim().toLowerCase();
+                                    const visiveis = q
+                                      ? activeProfissionais.filter(p => p.nome.toLowerCase().includes(q) || (p.cpf || '').includes(q))
+                                      : activeProfissionais;
+                                    const ids = Array.from(new Set([...cnabProfissionaisSelecionados, ...visiveis.map(p => p.id)]));
+                                    setCnabProfissionaisSelecionados(ids);
+                                  }}
                                   className="text-blue-600 font-bold hover:underline cursor-pointer"
                                 >
                                   Selecionar Todos
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => setCnabProfissionaisSelecionados([])}
+                                  onClick={() => { setCnabProfissionaisSelecionados([]); setCnabBuscaNome(''); }}
                                   className="text-slate-500 font-bold hover:underline cursor-pointer"
                                 >
                                   Limpar Todos
@@ -2782,7 +2801,13 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
                               
                               {/* Lista de Profissionais */}
                               <div className="space-y-1 pt-1">
-                                {activeProfissionais.map(p => {
+                                {activeProfissionais
+                                  .filter(p => {
+                                    const q = cnabBuscaNome.trim().toLowerCase();
+                                    if (!q) return true;
+                                    return p.nome.toLowerCase().includes(q) || (p.cpf || '').replace(/\D/g, '').includes(q.replace(/\D/g, ''));
+                                  })
+                                  .map(p => {
                                   const isChecked = cnabProfissionaisSelecionados.includes(p.id);
                                   return (
                                     <label key={p.id} className="flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-slate-50 cursor-pointer text-xs text-slate-700 select-none">
@@ -3620,12 +3645,7 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
         return { id: fl.id || prof?.id || String(Date.now()), nome: prof?.nome || fl.nomeProfissional || "Profissional", cpf: prof?.cpf || "", valor: Number(fl.valorLiquidoReceber || 0), codigoBanco: getBankCode(prof?.dadosBancarios?.banco), agencia: prof?.dadosBancarios?.agencia || "", conta: prof?.dadosBancarios?.conta || "", digito: cc.slice(-1) || "" };
       });
       const cp = cnabContaPagadora.replace(/[^a-zA-Z0-9]/g, "");
-      const res = gerarArquivoCnab240Inter(itens, { nomeEmpresa: "VALLIDARE GESTAO MEDICA E AUDITORIA EIRELI", cnpjEmpresa: "27770797000162", convenio: cnabConvenio, agenciaPagadora: "0001", contaPagadora: cp.length > 1 ? cp.slice(0, -1) : cp, dvContaPagadora: cp.length > 1 ? cp.slice(-1) : "0", dataPagamentoISO: cnabDataAgendamento });
-      if (!res.totalRegistrosValidos) { toast.error("Nenhum registro apto: " + res.pendencias.slice(0, 3).map(p => p.nome + " (" + p.motivo + ")").join(", ")); return; }
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(new Blob([res.conteudo], { type: "text/plain;charset=iso-8859-1" }));
-      a.download = res.nomeArquivo;
-      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      setCnabItensModal(itens); setIsModalCnabOpen(true); toast.success(`Conferência aberta: ${itens.length} folha(s).`);
       toast.success("Remessa " + res.nomeArquivo + " gerada! " + res.totalRegistrosValidos + " pagamentos agendados para " + cnabDataAgendamento.split("-").reverse().join("/") + ".");
     }} className="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-xl shadow-md cursor-pointer shrink-0">📥 Baixar Remessa CNAB 240 (.REM)</button>
   </div>
