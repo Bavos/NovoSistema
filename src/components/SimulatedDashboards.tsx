@@ -2937,6 +2937,7 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
                           setIsModalCnabOpen(true);
                           toast.success(`Conferência aberta: ${itens.length} folha(s) encontrada(s) no período.`);
                         }} className="flex items-center justify-center gap-2 px-4 py-2 bg-emerald-700 text-white font-bold rounded-lg hover:bg-emerald-800 transition-all active:scale-95 cursor-pointer shadow-sm text-xs">🏦 Gerar Remessa CNAB 240 (Inter)</button>
+                        <ModalCnab240Inter isOpen={isModalCnabOpen} onClose={() => setIsModalCnabOpen(false)} itensIniciais={cnabItensModal} />
                       </div>
                     </div>
                   ) : (
@@ -8403,7 +8404,7 @@ export const EmpresaDashboard: React.FC = () => {
         </div>
       )}
     
-      <ModalCnab240Inter isOpen={isModalCnabOpen} onClose={() => setIsModalCnabOpen(false)} itensIniciais={cnabItensModal} />
+      
     </div>
   );
 };
