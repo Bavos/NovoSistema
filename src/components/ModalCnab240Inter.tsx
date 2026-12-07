@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { toast } from 'react-hot-toast';
 import {
   gerarArquivoCnab240Inter,
@@ -89,8 +90,8 @@ export const ModalCnab240Inter: React.FC<ModalCnab240InterProps> = ({
     onClose();
   };
 
-  return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+  return createPortal(
+    <div className="fixed inset-0 z-[9999] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
       <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
         <div className="px-6 py-4 bg-emerald-900 text-white flex items-center justify-between">
           <div>
@@ -202,6 +203,7 @@ export const ModalCnab240Inter: React.FC<ModalCnab240InterProps> = ({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

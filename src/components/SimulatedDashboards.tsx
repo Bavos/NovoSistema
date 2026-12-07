@@ -2838,7 +2838,7 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
                             return m.length >= 3 ? m.slice(0, 3) : "077";
                           };
                           const folhasPeriodo = (folhasPagamento || []).filter((fl: any) => {
-                            const okPeriodo = fl.periodoApurado && fl.periodoApurado.inicio >= dataInicial && fl.periodoApurado.fim <= dataFinal;
+                            const okPeriodo = !fl.periodoApurado || (fl.periodoApurado.inicio >= dataInicial && fl.periodoApurado.fim <= dataFinal);
                             const okProf = !cnabProfissionaisSelecionados?.length || cnabProfissionaisSelecionados.includes(fl.idProfissional);
                             return okPeriodo && okProf && Number(fl.valorLiquidoReceber || 0) > 0;
                           });
@@ -2858,6 +2858,7 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
                           });
                           setCnabItensModal(itens);
                           setIsModalCnabOpen(true);
+                          toast.success(`Conferência aberta: ${itens.length} folha(s) encontrada(s) no período.`);
                         }} className="flex items-center justify-center gap-2 px-4 py-2 bg-emerald-700 text-white font-bold rounded-lg hover:bg-emerald-800 transition-all active:scale-95 cursor-pointer shadow-sm text-xs">🏦 Gerar Remessa CNAB 240 (Inter)</button>
                       </div>
                     </div>
@@ -3570,7 +3571,7 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
     <span className="text-[11px] text-emerald-900">Ao subir o arquivo <strong>.REM</strong> antes da data escolhida, o Inter mantém os TEDs agendados até o vencimento.</span>
     <button type="button" onClick={() => {
-      const lista = (folhasFiltradas || []).filter((fl: any) => (fl.valorLiquidoReceber || 0) > 0);
+      const lista = (folhasPagamento || []).filter((fl: any) => (fl.valorLiquidoReceber || 0) > 0);
       if (!lista.length) { toast.error("Nenhuma folha válida filtrada para exportar."); return; }
       const itens = lista.map((fl: any) => {
         const prof = activeProfissionais.find((p: any) => p.id === fl.idProfissional);
