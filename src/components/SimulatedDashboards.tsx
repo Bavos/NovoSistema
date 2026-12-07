@@ -2769,7 +2769,7 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
                                   type="text"
                                   value={cnabBuscaNome}
                                   onChange={(e) => setCnabBuscaNome(e.target.value)}
-                                  placeholder="🔍 Buscar profissional pelo nome ou CPF..."
+                                  onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()} placeholder="🔍 Buscar profissional pelo nome ou CPF..."
                                   className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:border-emerald-500"
                                 />
                               </div>
@@ -2805,7 +2805,7 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
                                   .filter(p => {
                                     const q = cnabBuscaNome.trim().toLowerCase();
                                     if (!q) return true;
-                                    return p.nome.toLowerCase().includes(q) || (p.cpf || '').replace(/\D/g, '').includes(q.replace(/\D/g, ''));
+                                    const n = p.nome.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); const qn = q.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); const cpfClean = (p.cpf || '').replace(/\D/g, ''); const qDigits = q.replace(/\D/g, ''); return n.includes(qn) || (qDigits.length > 0 && cpfClean.includes(qDigits));
                                   })
                                   .map(p => {
                                   const isChecked = cnabProfissionaisSelecionados.includes(p.id);
@@ -3611,45 +3611,7 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
                       </div>
                     </div>
 
-                    <div className="bg-emerald-50/60 p-5 rounded-2xl border border-emerald-200/80 space-y-4">
-  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-    <div>
-      <h4 className="font-bold text-emerald-950 text-sm">🏦 Remessa CNAB 240 — Folha de Pagamento (Banco Inter / ABBC)</h4>
-      <p className="text-xs text-emerald-800/80 mt-0.5">Arquivo posicional 240 colunas (Serviço 30 - Salários) com agendamento de TED/Crédito para upload no Inter.</p>
-    </div>
-    <span className="text-[10px] font-bold uppercase px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 self-start">Agendamento na Hora</span>
-  </div>
-  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-    <div>
-      <label className="block text-[11px] font-bold text-emerald-950 mb-1">Data de Pagamento (Sugestão Dia 10)</label>
-      <input type="date" value={cnabDataAgendamento} onChange={(e) => setCnabDataAgendamento(e.target.value)} className="w-full px-3 py-2 text-xs font-semibold text-slate-800 bg-white border border-emerald-300 rounded-lg" />
-    </div>
-    <div>
-      <label className="block text-[11px] font-bold text-emerald-950 mb-1">Conta Corrente Inter Pagadora (Opcional)</label>
-      <input type="text" placeholder="Ex: 1234567-8" value={cnabContaPagadora} onChange={(e) => setCnabContaPagadora(e.target.value)} className="w-full px-3 py-2 text-xs text-slate-800 bg-white border border-emerald-300 rounded-lg" />
-    </div>
-    <div>
-      <label className="block text-[11px] font-bold text-emerald-950 mb-1">Código Convênio CNAB (Opcional)</label>
-      <input type="text" placeholder="Convênio Inter" value={cnabConvenio} onChange={(e) => setCnabConvenio(e.target.value)} className="w-full px-3 py-2 text-xs text-slate-800 bg-white border border-emerald-300 rounded-lg" />
-    </div>
-  </div>
-  {verificarFimDeSemana(cnabDataAgendamento) && (<div className="text-xs font-semibold text-amber-800 bg-amber-100/80 border border-amber-300 px-3 py-2 rounded-lg">⚠️ {verificarFimDeSemana(cnabDataAgendamento)}.</div>)}
-  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-    <span className="text-[11px] text-emerald-900">Ao subir o arquivo <strong>.REM</strong> antes da data escolhida, o Inter mantém os TEDs agendados até o vencimento.</span>
-    <button type="button" onClick={() => {
-      const lista = (folhasPagamento || []).filter((fl: any) => (fl.valorLiquidoReceber || 0) > 0);
-      if (!lista.length) { toast.error("Nenhuma folha válida filtrada para exportar."); return; }
-      const itens = lista.map((fl: any) => {
-        const prof = activeProfissionais.find((p: any) => p.id === fl.idProfissional);
-        const cc = (prof?.dadosBancarios?.conta || "").replace(/[^a-zA-Z0-9]/g, "");
-        return { id: fl.id || prof?.id || String(Date.now()), nome: prof?.nome || fl.nomeProfissional || "Profissional", cpf: prof?.cpf || "", valor: Number(fl.valorLiquidoReceber || 0), codigoBanco: getBankCode(prof?.dadosBancarios?.banco), agencia: prof?.dadosBancarios?.agencia || "", conta: prof?.dadosBancarios?.conta || "", digito: cc.slice(-1) || "" };
-      });
-      const cp = cnabContaPagadora.replace(/[^a-zA-Z0-9]/g, "");
-      setCnabItensModal(itens); setIsModalCnabOpen(true); toast.success(`Conferência aberta: ${itens.length} folha(s).`);
-      toast.success("Remessa " + res.nomeArquivo + " gerada! " + res.totalRegistrosValidos + " pagamentos agendados para " + cnabDataAgendamento.split("-").reverse().join("/") + ".");
-    }} className="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-xl shadow-md cursor-pointer shrink-0">📥 Baixar Remessa CNAB 240 (.REM)</button>
-  </div>
-</div>
+                    
 {/* Status Section */}
                     <div className="bg-purple-50/50 p-4 rounded-xl border border-purple-100/60 flex items-start gap-3">
                       <span className="text-purple-600 shrink-0 text-lg">💡</span>
