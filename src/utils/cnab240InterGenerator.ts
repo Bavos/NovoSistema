@@ -80,7 +80,7 @@ export function gerarArquivoCnab240Inter(itens: ItemFolhaCnab[], cfg: ConfigEmpr
   const emp = padA(cfg.nomeEmpresa || 'VALLIDARE GESTAO MEDICA E AUDITORIA EIRELI', 30);
 
   const linhas: string[] = [];
-  linhas.push('077000000' + padA('', 9) + '2' + cnpj + conv + agP + ' ' + ccP + dvP + ' ' + emp + padA('BANCO INTER', 30) + padA('', 10) + '1' + dtGer + hrGer + padN(nsa, 6) + '10301600' + padA('', 20) + padA('FOLHA PGTO', 20) + padA('', 29));
+  linhas.push('07700000' + padA('', 9) + '2' + cnpj + conv + agP + ' ' + ccP + dvP + ' ' + emp + padA('BANCO INTER', 30) + padA('', 10) + '1' + dtGer + hrGer + padN(nsa, 6) + '10301600' + padA('', 20) + padA('FOLHA PGTO', 20) + padA('', 29));
 
   const gInter = validos.filter(v => v.codigoBanco === '077');
   const gTed = validos.filter(v => v.codigoBanco !== '077');
@@ -96,7 +96,7 @@ export function gerarArquivoCnab240Inter(itens: ItemFolhaCnab[], cfg: ConfigEmpr
       const cent = Math.round(f.valor * 100);
       soma += cent;
       seq += 1;
-      linhas.push('077' + lStr + '3' + padN(seq, 5) + 'A000' + (g.forma === '01' ? '000' : '018') + f.codigoBanco + padN(f.agencia, 5) + ' ' + padN(f.conta, 12) + padA(f.digito, 1) + ' ' + padA(f.nome, 30) + padA(f.id, 20) + dtPgto + 'BRL' + padN(0, 15) + padN(cent, 15) + padA('', 20) + '00000000' + padN(0, 15) + padA('SALARIO / FOLHA PGTO', 40) + '00' + (g.forma === '01' ? '     ' : '00004') + '  ' + padA('', 3) + '0' + padA('', 10));
+      linhas.push('077' + lStr + '3' + padN(seq, 5) + 'A000' + (g.forma === '01' ? '000' : '018') + f.codigoBanco + padN(f.agencia, 5) + ' ' + padN(f.conta, 12) + padA(f.digito, 1) + ' ' + padA(f.nome, 30) + padA(f.id, 20) + dtPgto + 'BRL' + padN(0, 15) + padN(cent, 15) + padA('', 20) + '00000000' + padN(0, 15) + padN(seq, 14) + '00000000' + padA('SALARIO FOLHA PGTO', 18) + '00' + (g.forma === '01' ? '     ' : '00004') + '  ' + padA('', 3) + '0' + padA('', 10));
       seq += 1;
       linhas.push('077' + lStr + '3' + padN(seq, 5) + 'B' + padA('', 3) + (f.cpf.length === 14 ? '2' : '1') + padN(f.cpf, 14) + padA('', 30) + '00000' + padA('', 15) + padA('', 15) + padA('', 20) + '00000000  ' + dtPgto + padN(cent, 15) + padN(0, 60) + padA('', 15) + '0' + padN(0, 6) + padA('', 8));
     }
