@@ -200,7 +200,7 @@ export const exportFaturaPDF = async (faturaData: any, empresaInfo?: any): Promi
   }
 
   // Plantões válidos (exclui faltas e cancelados)
-  const plantoesOriginais = faturaData.plantoesCongelados || faturaData.plantoes || faturaData.itens || [];
+  const plantoesOriginais = [faturaData.plantoesCongelados, faturaData.plantoes, faturaData.itens, faturaData.detalhes, faturaData.agendamentos].find((arr) => Array.isArray(arr) && arr.length > 0) || [];
   const plantoesValidos = (Array.isArray(plantoesOriginais) ? plantoesOriginais : [])
     .filter((p: any) => {
       if (!p) return false;
