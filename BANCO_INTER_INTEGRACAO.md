@@ -45,3 +45,8 @@ Documentação da arquitetura, fluxo de autenticação mTLS, Cloud Functions e c
   - Exportada a Cloud Function `emitirBoletoInter` (`southamerica-east1`) via mTLS com descarga imediata de código de barras, linha digitável, Pix Copia e Cola e PDF Base64.
 - **Reconciliação e Busca de Boletos (`functions/index.js`):** Implementadas `reconciliarBoletosInter`, `buscarBoleto` e `baixarBoleto` para sincronização entre API v3 do Banco Inter, `faturas_pacientes` e Teco Bot.
 - **Telefones Internacionais (`src/lib/masks.ts` & `PatientRecord.tsx`):** Atualizada `mascaraTelefone` para preservar `(DD) 99999-9999` no padrão brasileiro e liberar números iniciados com `+` ou `00` (até 22 caracteres) para responsáveis no exterior.
+
+## [07/12/2026] — Remessa CNAB 240 Folha de Pagamento (Banco Inter 077 / ABBC)
+- **Gerador Posicional CNAB 240 (`src/utils/cnab240InterGenerator.ts`):** Implementação de layout 240 posições (Serviço `30` - Pagamento de Salários) com sanitização ASCII estrita e quebra `CRLF`.
+- **Dados da Fonte Pagadora Configurados:** Vallidare Gestão Médica e Auditoria EIRELI (CNPJ `27.770.797/0001-62`), Banco `077`, Agência `0001`, Conta Corrente `4646369-0`.
+- **Separação Automática de Lotes e Agendamento:** Lote `0001` para correntistas Banco Inter (`01`) e Lote `0002` TED Outros Bancos (`41`, finalidade `00004`), com seleção livre de data na hora (sugestão automática dia 10 e alerta para fins de semana).

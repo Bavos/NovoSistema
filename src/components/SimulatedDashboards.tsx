@@ -348,7 +348,7 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
   const [folhaSuccess, setFolhaSuccess] = useState<boolean | null>(null);
   const [cnabDataAgendamento, setCnabDataAgendamento] = useState<string>(() => obterProximoDia10());
   const [cnabConvenio, setCnabConvenio] = useState<string>("");
-  const [cnabContaPagadora, setCnabContaPagadora] = useState<string>("");
+  const [cnabContaPagadora, setCnabContaPagadora] = useState<string>("4646369-0");
   const [folhaError, setFolhaError] = useState<string | null>(null);
   const [folhaResultData, setFolhaResultData] = useState<any | null>(null);
   const [cnabProfissionaisSelecionados, setCnabProfissionaisSelecionados] = useState<string[]>([]);
@@ -3545,7 +3545,7 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
         return { id: fl.id || prof?.id || String(Date.now()), nome: prof?.nome || fl.nomeProfissional || "Profissional", cpf: prof?.cpf || "", valor: Number(fl.valorLiquidoReceber || 0), codigoBanco: getBankCode(prof?.dadosBancarios?.banco), agencia: prof?.dadosBancarios?.agencia || "", conta: prof?.dadosBancarios?.conta || "", digito: cc.slice(-1) || "" };
       });
       const cp = cnabContaPagadora.replace(/[^a-zA-Z0-9]/g, "");
-      const res = gerarArquivoCnab240Inter(itens, { nomeEmpresa: "RH GESTAO DOMICILIAR LTDA", cnpjEmpresa: "00000000000100", convenio: cnabConvenio, agenciaPagadora: "0001", contaPagadora: cp.length > 1 ? cp.slice(0, -1) : cp, dvContaPagadora: cp.slice(-1) || "0", dataPagamentoISO: cnabDataAgendamento });
+      const res = gerarArquivoCnab240Inter(itens, { nomeEmpresa: "VALLIDARE GESTAO MEDICA E AUDITORIA EIRELI", cnpjEmpresa: "27770797000162", convenio: cnabConvenio, agenciaPagadora: "0001", contaPagadora: cp.length > 1 ? cp.slice(0, -1) : cp, dvContaPagadora: cp.length > 1 ? cp.slice(-1) : "0", dataPagamentoISO: cnabDataAgendamento });
       if (!res.totalRegistrosValidos) { toast.error("Nenhum registro apto: " + res.pendencias.slice(0, 3).map(p => p.nome + " (" + p.motivo + ")").join(", ")); return; }
       const a = document.createElement("a");
       a.href = URL.createObjectURL(new Blob([res.conteudo], { type: "text/plain;charset=iso-8859-1" }));

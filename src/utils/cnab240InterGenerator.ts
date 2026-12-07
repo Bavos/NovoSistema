@@ -76,8 +76,8 @@ export function gerarArquivoCnab240Inter(itens: ItemFolhaCnab[], cfg: ConfigEmpr
   const dtPgto = (pa && pm && pd) ? `${padN(pd, 2)}${padN(pm, 2)}${pa}` : dtGer;
   const nsa = cfg.nsa || Number(`${padN(now.getHours(), 2)}${padN(now.getMinutes(), 2)}`) || 1;
   const cnpj = padN(cfg.cnpjEmpresa, 14), conv = padA(cfg.convenio || '', 20);
-  const agP = padN(cfg.agenciaPagadora || '1', 5), ccP = padN(cfg.contaPagadora || '0', 12), dvP = padA(cfg.dvContaPagadora || '0', 1);
-  const emp = padA(cfg.nomeEmpresa || 'RH GESTAO DOMICILIAR LTDA', 30);
+  const agP = padN(cfg.agenciaPagadora || '0001', 5), ccP = padN(cfg.contaPagadora || '4646369', 12), dvP = padA(cfg.dvContaPagadora || '0', 1);
+  const emp = padA(cfg.nomeEmpresa || 'VALLIDARE GESTAO MEDICA E AUDITORIA EIRELI', 30);
 
   const linhas: string[] = [];
   linhas.push('077000000' + padA('', 9) + '2' + cnpj + conv + agP + ' ' + ccP + dvP + ' ' + emp + padA('BANCO INTER', 30) + padA('', 10) + '1' + dtGer + hrGer + padN(nsa, 6) + '10301600' + padA('', 20) + padA('FOLHA PGTO', 20) + padA('', 29));
