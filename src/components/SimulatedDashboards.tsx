@@ -2850,11 +2850,39 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
                             const m = b.replace(/\D/g, "");
                             return m.length >= 3 ? m.slice(0, 3) : "077";
                           };
+                          if (!cnabProfissionaisSelecionados || cnabProfissionaisSelecionados.length === 0) {
+                            toast.error("Selecione pelo menos um profissional na lista antes de gerar a remessa.");
+                            return;
+                          }
+                          const normStr = (s?: string) => (s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toUpperCase();
+                          const selecionadosObjs = activeProfissionais.filter((p: any) => cnabProfissionaisSelecionados.includes(p.id));
+                          const nomesSelecionados = new Set(selecionadosObjs.map((p: any) => normStr(p.nome)));
+                          const extrairDataISO = (fl: any): string => {
+                            const bruto = fl.dataEmissao || fl.dataFechamento || fl.dataGeracao || fl.criadoEm || fl.periodoApurado?.fim || fl.periodoApurado?.inicio || "";
+                            if (!bruto) return "";
+                            if (typeof bruto === "string") {
+                              if (/^\d{4}-\d{2}-\d{2}/.test(bruto)) return bruto.slice(0, 10);
+                              if (/^\d{2}\/\d{2}\/\d{4}/.test(bruto)) {
+                                const [d, m, y] = bruto.slice(0, 10).split("/");
+                                return `${y}-${m}-${d}`;
+                              }
+                            }
+                            if (bruto?.seconds) return new Date(bruto.seconds * 1000).toISOString().slice(0, 10);
+                            return "";
+                          };
                           const folhasPeriodo = (folhasPagamento || []).filter((fl: any) => {
-                            const okPeriodo = !fl.periodoApurado || (fl.periodoApurado.inicio >= dataInicial && fl.periodoApurado.fim <= dataFinal);
-                            const okProf = !cnabProfissionaisSelecionados?.length || cnabProfissionaisSelecionados.includes(fl.idProfissional);
-                            return okPeriodo && okProf && Number(fl.valorLiquidoReceber || 0) > 0;
+                            const profIdFolha = fl.idProfissional || fl.profissionalId || fl.id;
+                            const nomeFolha = normStr(fl.nomeProfissional || fl.nome);
+                            const okProf = cnabProfissionaisSelecionados.includes(profIdFolha) || (nomeFolha && nomesSelecionados.has(nomeFolha));
+                            const dtRef = extrairDataISO(fl);
+                            const okData = dtRef ? (dtRef >= dataInicial && dtRef <= dataFinal) : (fl.periodoApurado?.inicio >= dataInicial && fl.periodoApurado?.fim <= dataFinal);
+                            return okProf && okData && Number(fl.valorLiquidoReceber || 0) > 0;
                           });
+                          if (folhasPeriodo.length === 0) {
+                            toast.error("Nenhuma folha fechada encontrada para o(s) profissional(is) e período de emissão selecionados.");
+                            return;
+                          }
+                          setShowCnabDropdown(false);
                           const itens = folhasPeriodo.map((fl: any) => {
                             const prof = activeProfissionais.find((p: any) => p.id === fl.idProfissional);
                             const cc = (prof?.dadosBancarios?.conta || "").replace(/[^a-zA-Z0-9]/g, "");
