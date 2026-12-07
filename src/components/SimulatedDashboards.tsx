@@ -99,6 +99,7 @@ import { db } from '../lib/firebase';
 import { collection, query, where, getDocs, doc, getDoc, setDoc, updateDoc, deleteDoc, writeBatch } from 'firebase/firestore';
 import { mascaraCNPJ, mascaraCPF, mascaraFinanceira, converterMascaraParaNumero, validarCPFouCNPJ, getSugestaoVencimento, formatarMoeda } from '../lib/masks';
 import { toast } from 'react-hot-toast';
+import { ModalCnab240Inter } from './ModalCnab240Inter';
 import { gerarArquivoCnab240Inter, obterProximoDia10, verificarFimDeSemana } from '../utils/cnab240InterGenerator';
 import { showSuccessToast } from './CustomToast';
 import { GlossyButton } from './GlossyButton';
@@ -346,6 +347,8 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
   const [financeTab, setFinanceTab] = useState<'fatura' | 'pagamento' | 'mei' | 'valor_mei' | 'folha_automatizada'>('fatura');
   const [isProcessingFolha, setIsProcessingFolha] = useState(false);
   const [folhaSuccess, setFolhaSuccess] = useState<boolean | null>(null);
+  const [isModalCnabOpen, setIsModalCnabOpen] = useState<boolean>(false);
+  const [cnabItensModal, setCnabItensModal] = useState<any[]>([]);
   const [cnabDataAgendamento, setCnabDataAgendamento] = useState<string>(() => obterProximoDia10());
   const [cnabConvenio, setCnabConvenio] = useState<string>("");
   const [cnabContaPagadora, setCnabContaPagadora] = useState<string>("4646369-0");
@@ -2816,16 +2819,46 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
                             required
                           />
                         </div>
-
-                        {/* Botão de Ação Principal */}
-                        <button
-                          type="button"
-                          id="btn-cnab-gerar-folha"
-                          onClick={handleGerarFolhaAutomatizada}
-                          className="flex items-center justify-center gap-2 px-4 py-2 bg-blue-600 text-white font-bold rounded-lg hover:bg-blue-700 transition-all active:scale-95 disabled:opacity-50 cursor-pointer shadow-sm text-xs"
-                        >
-                          🤖 Processar Lote Pix/TED
-                        </button>
+                        <button type="button" onClick={() => {
+                          if (!dataInicial || !dataFinal) {
+                            toast.error("Informe a Data Inicial e a Data Final antes de gerar a remessa CNAB 240.");
+                            return;
+                          }
+                          const mapBanco = (b?: string) => {
+                            if (!b) return "077";
+                            const u = b.toUpperCase();
+                            if (u.includes("INTER")) return "077";
+                            if (u.includes("BRADESCO")) return "237";
+                            if (u.includes("ITAU") || u.includes("ITAÚ")) return "341";
+                            if (u.includes("SANTANDER")) return "033";
+                            if (u.includes("BRASIL") || u.includes("BB")) return "001";
+                            if (u.includes("CAIXA")) return "104";
+                            if (u.includes("NUBANK") || u.includes("NU ")) return "260";
+                            const m = b.replace(/\D/g, "");
+                            return m.length >= 3 ? m.slice(0, 3) : "077";
+                          };
+                          const folhasPeriodo = (folhasPagamento || []).filter((fl: any) => {
+                            const okPeriodo = fl.periodoApurado && fl.periodoApurado.inicio >= dataInicial && fl.periodoApurado.fim <= dataFinal;
+                            const okProf = !cnabProfissionaisSelecionados?.length || cnabProfissionaisSelecionados.includes(fl.idProfissional);
+                            return okPeriodo && okProf && Number(fl.valorLiquidoReceber || 0) > 0;
+                          });
+                          const itens = folhasPeriodo.map((fl: any) => {
+                            const prof = activeProfissionais.find((p: any) => p.id === fl.idProfissional);
+                            const cc = (prof?.dadosBancarios?.conta || "").replace(/[^a-zA-Z0-9]/g, "");
+                            return {
+                              id: fl.id || prof?.id || String(Math.random()),
+                              nome: prof?.nome || fl.nomeProfissional || "Profissional",
+                              cpf: prof?.cpf || "",
+                              valor: Number(fl.valorLiquidoReceber || 0),
+                              codigoBanco: mapBanco(prof?.dadosBancarios?.banco),
+                              agencia: prof?.dadosBancarios?.agencia || "",
+                              conta: prof?.dadosBancarios?.conta || "",
+                              digito: cc.slice(-1) || ""
+                            };
+                          });
+                          setCnabItensModal(itens);
+                          setIsModalCnabOpen(true);
+                        }} className="flex items-center justify-center gap-2 px-4 py-2 bg-emerald-700 text-white font-bold rounded-lg hover:bg-emerald-800 transition-all active:scale-95 cursor-pointer shadow-sm text-xs">🏦 Gerar Remessa CNAB 240 (Inter)</button>
                       </div>
                     </div>
                   ) : (
@@ -8334,6 +8367,8 @@ export const EmpresaDashboard: React.FC = () => {
           </div>
         </div>
       )}
+    
+      <ModalCnab240Inter isOpen={isModalCnabOpen} onClose={() => setIsModalCnabOpen(false)} itensIniciais={cnabItensModal} />
     </div>
   );
 };
