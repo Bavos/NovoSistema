@@ -4477,7 +4477,45 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
       const emp = empresaInfo || await fetchEmpresaInfo();
 
       // Gera e salva a fatura em PDF 100% nativo com jsPDF e autoTable
-      await exportFaturaPDF(matchedFatura, emp);
+      // Fallback automático: se a fatura salva não tiver plantões gravados, puxa da escala do mês
+    const temPlantoesSalvos = [
+      (matchedFatura as any).plantoesCongelados,
+      (matchedFatura as any).plantoes,
+      (matchedFatura as any).itens,
+      (matchedFatura as any).detalhes,
+      (matchedFatura as any).agendamentos,
+    ].some((arr) => Array.isArray(arr) && arr.length > 0);
+
+    let faturaParaPdf: any = matchedFatura;
+    if (!temPlantoesSalvos) {
+      const mmYYYY = `/${String(calendarMonth + 1).padStart(2, "0")}/${calendarYear}`;
+      const matchItem = (item: any) => {
+        if (!item) return false;
+        const mesmoPac =
+          item.pacienteId === paciente.id ||
+          item.idPaciente === paciente.id ||
+          String(item.nomePaciente || item.pacienteNome || item.paciente || "").toLowerCase() ===
+            String(paciente.nome || "").toLowerCase();
+        const dataStr = String(item.data || "");
+        const mesmoMes = dataStr.startsWith(monthPrefix) || dataStr.endsWith(mmYYYY);
+        return mesmoPac && mesmoMes;
+      };
+      const fallbackAgend = (agendamentos || []).filter(matchItem);
+      const fallbackPlant = (plantoes || []).filter(matchItem);
+      const fallbackLista = fallbackAgend.length > 0 ? fallbackAgend : fallbackPlant;
+      const fallbackExtras =
+        Array.isArray((matchedFatura as any).servicosExtras) && (matchedFatura as any).servicosExtras.length > 0
+          ? (matchedFatura as any).servicosExtras
+          : (servicosExtras || []).filter(matchItem);
+
+      faturaParaPdf = {
+        ...matchedFatura,
+        plantoesCongelados: fallbackLista,
+        servicosExtras: fallbackExtras,
+      };
+    }
+
+    await exportFaturaPDF(faturaParaPdf, emp);
 
       toast.success('Fatura baixada em PDF com sucesso!', { id: toastId });
     } catch (err: any) {
