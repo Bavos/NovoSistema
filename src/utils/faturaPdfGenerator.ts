@@ -81,14 +81,28 @@ const parseDateToTimestamp = (dateStr: string): number => {
 /**
  * Calcula o valor bruto/cobrado da linha de plantão na fatura.
  */
+const parseNumSafe = (v: any): number => {
+  if (typeof v === "number") return Number.isFinite(v) ? v : 0;
+  if (typeof v === "string") {
+    const cleaned = v.replace(/R\$/g, "").trim().replace(/\./g, "").replace(",", ".");
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : 0;
+  }
+  return 0;
+};
+
 export const getFaturaRowVal = (p: any): number => {
-  const base = Number(p.valorPlantao || 0);
-  const adm = Number(p.taxaAdm || 0);
-  const ajuda = Number(p.ajudaCusto || 0);
+  const base = parseNumSafe(p.valorPlantao);
+  const adm = parseNumSafe(p.taxaAdm);
+  const ajuda = parseNumSafe(p.ajudaCusto);
   let mult = 1.0;
   if (p.tipoDia === 'Feriado 20%') mult = 1.2;
   else if (p.tipoDia === 'Feriado 50%') mult = 1.5;
-  return (base * mult) + (adm * mult) + ajuda;
+  const calc = (base * mult) + (adm * mult) + ajuda;
+  if (calc > 0) return calc;
+  return parseNumSafe(
+    p.valorTotal ?? p.valorCobrado ?? p.valorPaciente ?? p.valorTotalPlantao ?? p.valor ?? p.preco ?? 0
+  );
 };
 
 /**
