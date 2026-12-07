@@ -99,6 +99,7 @@ import { db } from '../lib/firebase';
 import { collection, query, where, getDocs, doc, getDoc, setDoc, updateDoc, deleteDoc, writeBatch } from 'firebase/firestore';
 import { mascaraCNPJ, mascaraCPF, mascaraFinanceira, converterMascaraParaNumero, validarCPFouCNPJ, getSugestaoVencimento, formatarMoeda } from '../lib/masks';
 import { toast } from 'react-hot-toast';
+import { gerarArquivoCnab240Inter, obterProximoDia10, verificarFimDeSemana } from '../utils/cnab240InterGenerator';
 import { showSuccessToast } from './CustomToast';
 import { GlossyButton } from './GlossyButton';
 import { ModalInserirDebito } from './ModalInserirDebito';
@@ -345,6 +346,9 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
   const [financeTab, setFinanceTab] = useState<'fatura' | 'pagamento' | 'mei' | 'valor_mei' | 'folha_automatizada'>('fatura');
   const [isProcessingFolha, setIsProcessingFolha] = useState(false);
   const [folhaSuccess, setFolhaSuccess] = useState<boolean | null>(null);
+  const [cnabDataAgendamento, setCnabDataAgendamento] = useState<string>(() => obterProximoDia10());
+  const [cnabConvenio, setCnabConvenio] = useState<string>("");
+  const [cnabContaPagadora, setCnabContaPagadora] = useState<string>("");
   const [folhaError, setFolhaError] = useState<string | null>(null);
   const [folhaResultData, setFolhaResultData] = useState<any | null>(null);
   const [cnabProfissionaisSelecionados, setCnabProfissionaisSelecionados] = useState<string[]>([]);
@@ -3507,7 +3511,51 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
                       </div>
                     </div>
 
-                    {/* Status Section */}
+                    <div className="bg-emerald-50/60 p-5 rounded-2xl border border-emerald-200/80 space-y-4">
+  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+    <div>
+      <h4 className="font-bold text-emerald-950 text-sm">🏦 Remessa CNAB 240 — Folha de Pagamento (Banco Inter / ABBC)</h4>
+      <p className="text-xs text-emerald-800/80 mt-0.5">Arquivo posicional 240 colunas (Serviço 30 - Salários) com agendamento de TED/Crédito para upload no Inter.</p>
+    </div>
+    <span className="text-[10px] font-bold uppercase px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 self-start">Agendamento na Hora</span>
+  </div>
+  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+    <div>
+      <label className="block text-[11px] font-bold text-emerald-950 mb-1">Data de Pagamento (Sugestão Dia 10)</label>
+      <input type="date" value={cnabDataAgendamento} onChange={(e) => setCnabDataAgendamento(e.target.value)} className="w-full px-3 py-2 text-xs font-semibold text-slate-800 bg-white border border-emerald-300 rounded-lg" />
+    </div>
+    <div>
+      <label className="block text-[11px] font-bold text-emerald-950 mb-1">Conta Corrente Inter Pagadora (Opcional)</label>
+      <input type="text" placeholder="Ex: 1234567-8" value={cnabContaPagadora} onChange={(e) => setCnabContaPagadora(e.target.value)} className="w-full px-3 py-2 text-xs text-slate-800 bg-white border border-emerald-300 rounded-lg" />
+    </div>
+    <div>
+      <label className="block text-[11px] font-bold text-emerald-950 mb-1">Código Convênio CNAB (Opcional)</label>
+      <input type="text" placeholder="Convênio Inter" value={cnabConvenio} onChange={(e) => setCnabConvenio(e.target.value)} className="w-full px-3 py-2 text-xs text-slate-800 bg-white border border-emerald-300 rounded-lg" />
+    </div>
+  </div>
+  {verificarFimDeSemana(cnabDataAgendamento) && (<div className="text-xs font-semibold text-amber-800 bg-amber-100/80 border border-amber-300 px-3 py-2 rounded-lg">⚠️ {verificarFimDeSemana(cnabDataAgendamento)}.</div>)}
+  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+    <span className="text-[11px] text-emerald-900">Ao subir o arquivo <strong>.REM</strong> antes da data escolhida, o Inter mantém os TEDs agendados até o vencimento.</span>
+    <button type="button" onClick={() => {
+      const lista = (folhasFiltradas || []).filter((fl: any) => (fl.valorLiquidoReceber || 0) > 0);
+      if (!lista.length) { toast.error("Nenhuma folha válida filtrada para exportar."); return; }
+      const itens = lista.map((fl: any) => {
+        const prof = activeProfissionais.find((p: any) => p.id === fl.idProfissional);
+        const cc = (prof?.dadosBancarios?.conta || "").replace(/[^a-zA-Z0-9]/g, "");
+        return { id: fl.id || prof?.id || String(Date.now()), nome: prof?.nome || fl.nomeProfissional || "Profissional", cpf: prof?.cpf || "", valor: Number(fl.valorLiquidoReceber || 0), codigoBanco: getBankCode(prof?.dadosBancarios?.banco), agencia: prof?.dadosBancarios?.agencia || "", conta: prof?.dadosBancarios?.conta || "", digito: cc.slice(-1) || "" };
+      });
+      const cp = cnabContaPagadora.replace(/[^a-zA-Z0-9]/g, "");
+      const res = gerarArquivoCnab240Inter(itens, { nomeEmpresa: "RH GESTAO DOMICILIAR LTDA", cnpjEmpresa: "00000000000100", convenio: cnabConvenio, agenciaPagadora: "0001", contaPagadora: cp.length > 1 ? cp.slice(0, -1) : cp, dvContaPagadora: cp.slice(-1) || "0", dataPagamentoISO: cnabDataAgendamento });
+      if (!res.totalRegistrosValidos) { toast.error("Nenhum registro apto: " + res.pendencias.slice(0, 3).map(p => p.nome + " (" + p.motivo + ")").join(", ")); return; }
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([res.conteudo], { type: "text/plain;charset=iso-8859-1" }));
+      a.download = res.nomeArquivo;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      toast.success("Remessa " + res.nomeArquivo + " gerada! " + res.totalRegistrosValidos + " pagamentos agendados para " + cnabDataAgendamento.split("-").reverse().join("/") + ".");
+    }} className="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-xl shadow-md cursor-pointer shrink-0">📥 Baixar Remessa CNAB 240 (.REM)</button>
+  </div>
+</div>
+{/* Status Section */}
                     <div className="bg-purple-50/50 p-4 rounded-xl border border-purple-100/60 flex items-start gap-3">
                       <span className="text-purple-600 shrink-0 text-lg">💡</span>
                       <p className="text-xs text-purple-800 leading-relaxed font-medium">

@@ -1825,7 +1825,7 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
   const [peso, setPeso] = useState('');
   const [bairro, setBairro] = useState('');
 
-  // Dados de Faturamento e Pagamento
+  // Responsável pelo Pagamento
   const [responsavelPagamento, setResponsavelPagamento] = useState<'O próprio Paciente' | 'Outro Responsável'>('O próprio Paciente');
   const [nomePagador, setNomePagador] = useState('');
   const [cpfPagador, setCpfPagador] = useState('');
@@ -2176,7 +2176,7 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
       setPeso(paciente.peso || '');
       setBairro(paciente.bairro || paciente.endereco.bairro);
 
-      // Dados de Faturamento e Pagamento
+      // Responsável pelo Pagamento
       setResponsavelPagamento(paciente.dadosPagamento?.responsavelPagamento || 'O próprio Paciente');
       setNomePagador(paciente.dadosPagamento?.nomePagador || '');
       setCpfPagador(paciente.dadosPagamento?.cpfPagador || '');
@@ -2282,7 +2282,7 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
       setPeso('');
       setBairro('');
 
-      // Clean Dados de Faturamento e Pagamento
+      // Clean Responsável pelo Pagamento
       setResponsavelPagamento('O próprio Paciente');
       setNomePagador('');
       setCpfPagador('');
@@ -4174,7 +4174,7 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
     }
 
     // REGRA OBRIGATÓRIA DE PAGADOR:
-    // 1. Verificar a seção "DADOS DE FATURAMENTO E PAGAMENTO" (estado local do formulário ou objeto salvo no paciente)
+    // 1. Verificar a seção "RESPONSÁVEL PELO PAGAMENTO" (estado local do formulário ou objeto salvo no paciente)
     const dadosPag = (paciente as any)?.dadosPagamento || {};
     const respPag = responsavelPagamento || dadosPag.responsavelPagamento || 'O próprio Paciente';
 
@@ -4275,7 +4275,7 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
 
     // Preencher o e-mail pré-preenchido do pagador a partir do "E-mail para Envio" da seção de faturamento
     const emailFaturamentoPreenchido = (
-      email || // input "E-mail para Envio" na aba DADOS DE FATURAMENTO E PAGAMENTO
+      email || // input "E-mail para Envio" na aba RESPONSÁVEL PELO PAGAMENTO
       dadosPag.emailFaturamento ||
       dadosPag.email ||
       (paciente as any)?.emailEnvio ||
@@ -5362,7 +5362,7 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
                 {/* Cartão de Faturamento */}
                 <div className="w-full bg-white rounded-2xl border border-[#113224]/10 p-6 shadow-sm space-y-4">
                   <h4 className="text-[#113224] text-sm font-bold border-b border-[#113224]/10 pb-2 uppercase tracking-wider">
-                    DADOS DE FATURAMENTO E PAGAMENTO
+                    RESPONSÁVEL PELO PAGAMENTO
                   </h4>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                     <div className="space-y-1 col-span-1">
