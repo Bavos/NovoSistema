@@ -174,11 +174,52 @@ export const formatCurrency = (val: number): string => {
   })}`;
 };
 
+export interface FaturaPdfFallbackContext {
+  agendamentos?: any[];
+  plantoes?: any[];
+  servicosExtras?: any[];
+  paciente?: any;
+  monthPrefix?: string;
+}
+
+/**
+ * Extrai prefixo mensal no formato YYYY-MM a partir de diferentes representações de data/período.
+ */
+const extractMonthPrefix = (val: any): string => {
+  if (!val) return '';
+  if (typeof val === 'object' && typeof val.toDate === 'function') {
+    try {
+      const d = val.toDate();
+      if (!isNaN(d.getTime())) {
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      }
+    } catch {}
+  }
+  const str = String(val).trim();
+  const isoMatch = str.match(/^(\d{4})-(\d{2})/);
+  if (isoMatch) {
+    return `${isoMatch[1]}-${isoMatch[2]}`;
+  }
+  const mmYyyyMatch = str.match(/^(\d{1,2})\/(\d{4})$/);
+  if (mmYyyyMatch) {
+    return `${mmYyyyMatch[2]}-${mmYyyyMatch[1].padStart(2, '0')}`;
+  }
+  const brMatch = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (brMatch) {
+    return `${brMatch[3]}-${brMatch[2].padStart(2, '0')}`;
+  }
+  return '';
+};
+
 /**
  * Gera e exporta o documento de Fatura do Paciente em PDF 100% nativo e vetorial usando jsPDF e autoTable,
  * seguindo rigorosamente a diagramação, seções e colunas do modelo corporativo padrão DOCX.
  */
-export const exportFaturaPDF = async (faturaData: any, empresaInfo?: any): Promise<jsPDF> => {
+export const exportFaturaPDF = async (
+  faturaData: any,
+  empresaInfo?: any,
+  fallbackContext?: FaturaPdfFallbackContext
+): Promise<jsPDF> => {
   if (!faturaData) {
     throw new Error('Dados da fatura não informados.');
   }
@@ -196,7 +237,12 @@ export const exportFaturaPDF = async (faturaData: any, empresaInfo?: any): Promi
   const rightX = marginX + contentWidth; // 196mm
 
   // 2. Extração e sanitização de dados da fatura
-  const rawPacienteNome = faturaData.nomePaciente || faturaData.pacienteNome || faturaData.paciente || 'Paciente';
+  const rawPacienteNome =
+    faturaData.nomePaciente ||
+    faturaData.pacienteNome ||
+    (typeof faturaData.paciente === 'string' ? faturaData.paciente : faturaData.paciente?.nome) ||
+    fallbackContext?.paciente?.nome ||
+    'Paciente';
   const nomePaciente = formatNomeComEspacos(rawPacienteNome);
 
   const numeroFatura = faturaData.numeroFatura || faturaData.numero || 'FAT-0000';
@@ -213,24 +259,120 @@ export const exportFaturaPDF = async (faturaData: any, empresaInfo?: any): Promi
     statusFormatado = 'Aberta';
   }
 
-  // Plantões válidos (exclui faltas e cancelados)
-  const plantoesOriginais = [faturaData.plantoesCongelados, faturaData.plantoes, faturaData.itens, faturaData.detalhes, faturaData.agendamentos].find((arr) => Array.isArray(arr) && arr.length > 0) || [];
-  const plantoesValidos = (Array.isArray(plantoesOriginais) ? plantoesOriginais : [])
-    .filter((p: any) => {
-      if (!p) return false;
-      if (p.considerarFalta || p.status === 'falta' || p.status === 'Falta' || p.status === 'Cancelado' || p.status === 'cancelado') {
-        return false;
+  // Filtra plantões válidos (exclui faltas, cancelados e valor <= 0) e ordena cronologicamente crescente por data
+  const filterValidPlantoes = (lista: any[]): any[] =>
+    (Array.isArray(lista) ? lista : [])
+      .filter((p: any) => {
+        if (!p) return false;
+        if (
+          p.considerarFalta ||
+          p.status === 'falta' ||
+          p.status === 'Falta' ||
+          p.status === 'Cancelado' ||
+          p.status === 'cancelado'
+        ) {
+          return false;
+        }
+        const val = getFaturaRowVal(p);
+        return val > 0;
+      })
+      .sort((a: any, b: any) => parseDateToTimestamp(a.data) - parseDateToTimestamp(b.data));
+
+  // Plantões válidos salvos na fatura (verifica arrays em ordem de prioridade)
+  const candidateArrays = [
+    faturaData.plantoesCongelados,
+    faturaData.plantoes,
+    faturaData.itens,
+    faturaData.detalhes,
+    faturaData.agendamentos,
+  ];
+
+  let plantoesValidos: any[] = [];
+  for (const arr of candidateArrays) {
+    if (Array.isArray(arr) && arr.length > 0) {
+      const validos = filterValidPlantoes(arr);
+      if (validos.length > 0) {
+        plantoesValidos = validos;
+        break;
       }
-      const val = getFaturaRowVal(p);
-      return val > 0;
-    })
-    .sort((a: any, b: any) => parseDateToTimestamp(a.data) - parseDateToTimestamp(b.data));
+    }
+  }
 
   // Serviços adicionais / materiais (se houver)
-  const servicosExtras = Array.isArray(faturaData.servicosExtras) ? faturaData.servicosExtras : [];
-  const somaExtras = servicosExtras.reduce((acc: number, curr: any) => acc + (Number(curr.valor) || 0), 0);
+  let servicosExtras = Array.isArray(faturaData.servicosExtras) ? faturaData.servicosExtras : [];
+
+  // Fallback centralizado: se a fatura não tiver itens válidos gravados, busca na escala do mês pelo paciente e referência
+  if (plantoesValidos.length === 0 && fallbackContext) {
+    const resolvedMonthPrefix =
+      extractMonthPrefix(fallbackContext.monthPrefix) ||
+      extractMonthPrefix(faturaData.mesReferencia) ||
+      extractMonthPrefix(faturaData.periodoApurado?.inicio) ||
+      extractMonthPrefix(faturaData.periodoApurado?.fim) ||
+      extractMonthPrefix(faturaData.dataEmissao);
+
+    const mmYYYY = resolvedMonthPrefix
+      ? `/${resolvedMonthPrefix.slice(5, 7)}/${resolvedMonthPrefix.slice(0, 4)}`
+      : '';
+
+    const targetPacId = String(
+      fallbackContext.paciente?.id || faturaData.idPaciente || faturaData.pacienteId || ''
+    ).trim();
+
+    const targetPacNome = String(
+      fallbackContext.paciente?.nome ||
+        faturaData.nomePaciente ||
+        faturaData.pacienteNome ||
+        (typeof faturaData.paciente === 'string' ? faturaData.paciente : faturaData.paciente?.nome) ||
+        ''
+    )
+      .trim()
+      .toLowerCase();
+
+    const matchFallbackItem = (item: any): boolean => {
+      if (!item) return false;
+
+      const itemPacId = String(item.pacienteId || item.idPaciente || '').trim();
+      const itemPacNome = String(item.nomePaciente || item.pacienteNome || item.paciente || '')
+        .trim()
+        .toLowerCase();
+
+      const mesmoPac =
+        (Boolean(targetPacId) && itemPacId === targetPacId) ||
+        (Boolean(targetPacNome) && Boolean(itemPacNome) && itemPacNome === targetPacNome);
+
+      if (!mesmoPac || !resolvedMonthPrefix) return false;
+
+      const dataStr = String(item.data || '').trim();
+      const itemDataPrefix = extractMonthPrefix(item.data);
+      const itemMesRef = extractMonthPrefix(item.mesReferencia);
+
+      return (
+        dataStr.startsWith(resolvedMonthPrefix) ||
+        (Boolean(mmYYYY) && dataStr.endsWith(mmYYYY)) ||
+        (Boolean(itemDataPrefix) && itemDataPrefix === resolvedMonthPrefix) ||
+        (Boolean(itemMesRef) && itemMesRef === resolvedMonthPrefix)
+      );
+    };
+
+    const fallbackAgend = filterValidPlantoes(
+      (fallbackContext.agendamentos || []).filter(matchFallbackItem)
+    );
+    const fallbackPlant = filterValidPlantoes(
+      (fallbackContext.plantoes || []).filter(matchFallbackItem)
+    );
+
+    plantoesValidos = fallbackAgend.length > 0 ? fallbackAgend : fallbackPlant;
+
+    if (servicosExtras.length === 0 && Array.isArray(fallbackContext.servicosExtras)) {
+      servicosExtras = fallbackContext.servicosExtras
+        .filter(matchFallbackItem)
+        .sort((a: any, b: any) => parseDateToTimestamp(a.data) - parseDateToTimestamp(b.data));
+    }
+  }
+
+  const somaExtras = servicosExtras.reduce((acc: number, curr: any) => acc + parseNumSafe(curr.valor), 0);
   const totalSomaPlantoes = plantoesValidos.reduce((acc: number, curr: any) => acc + getFaturaRowVal(curr), 0);
-  const valorTotalFinal = Number(faturaData.valorTotal || faturaData.valorTotalFatura) || (totalSomaPlantoes + somaExtras);
+  const valorTotalFinal = parseNumSafe(faturaData.valorTotal || faturaData.valorTotalFatura) || (totalSomaPlantoes + somaExtras);
 
   // =========================================================================
   // 1. CABEÇALHO SUPERIOR (Duas Colunas)
@@ -375,7 +517,7 @@ export const exportFaturaPDF = async (faturaData: any, empresaInfo?: any): Promi
         formatDateBR(s.data),
         '-',
         formatNomeComEspacos(s.descricao || 'Serviço Adicional'),
-        formatCurrency(Number(s.valor) || 0),
+        formatCurrency(parseNumSafe(s.valor)),
       ]);
     });
   }
@@ -476,7 +618,12 @@ export const exportFaturaPDF = async (faturaData: any, empresaInfo?: any): Promi
 
   // Nomenclatura automática padronizada: [TipoDocumento]_[NomeDoPaciente]_[Data].pdf
   // Ex: Fatura_Marilda_Silva_de_Albuquerque_28-09-2026.pdf
-  const rawPaciente = faturaData.paciente || faturaData.pacienteNome || faturaData.nomePaciente || 'Paciente';
+  const rawPaciente =
+    (typeof faturaData.paciente === 'string' ? faturaData.paciente : faturaData.paciente?.nome) ||
+    faturaData.pacienteNome ||
+    faturaData.nomePaciente ||
+    fallbackContext?.paciente?.nome ||
+    'Paciente';
   const nomeSanitizado = String(rawPaciente)
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')

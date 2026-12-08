@@ -5087,7 +5087,7 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
 
 
 export const HistoricoFinanceiroDashboard: React.FC = () => {
-    const { faturasPacientes, folhasPagamento, deleteFaturaPaciente, deleteFolhaPagamento, pacientes, profissionais, isQuotaExceeded } = useFirebase();
+    const { faturasPacientes, folhasPagamento, deleteFaturaPaciente, deleteFolhaPagamento, pacientes, profissionais, agendamentos, plantoes, servicosExtras, isQuotaExceeded } = useFirebase();
     const [deleteConfirm, setDeleteConfirm] = useState<{isOpen: boolean, id: string, type: 'fatura' | 'folha' } | null>(null);
     const [viewDoc, setViewDoc] = useState<{data: any, type: 'fatura' | 'folha' } | null>(null);
     const [empresa, setEmpresa] = useState<any>(null);
@@ -5577,11 +5577,32 @@ export const HistoricoFinanceiroDashboard: React.FC = () => {
 
     const handleExportFaturaPDF = async (faturaData: any) => {
         if (!faturaData) return;
-        // Unifica com a pré-visualização real da tela (html2canvas)
-        setViewDoc({ type: 'fatura', data: faturaData });
-        setTimeout(async () => {
-            await handleDownloadWordFromCanvas(faturaData, 'fatura');
-        }, 350);
+        setLoadingExport(true);
+        const toastId = toast.loading("Gerando PDF da fatura...");
+        try {
+            const matchedPaciente = (pacientes || []).find(
+                (p: any) =>
+                    p.id === faturaData.idPaciente ||
+                    p.id === faturaData.pacienteId ||
+                    String(p.nome || '').trim().toLowerCase() ===
+                        String(faturaData.nomePaciente || faturaData.pacienteNome || '').trim().toLowerCase()
+            );
+
+            await exportFaturaPDF(faturaData, empresa, {
+                agendamentos,
+                plantoes,
+                servicosExtras,
+                paciente: matchedPaciente,
+                monthPrefix: faturaData.mesReferencia,
+            });
+
+            toast.success("Fatura em PDF gerada e baixada com sucesso!", { id: toastId });
+        } catch (err: any) {
+            console.error("Erro ao gerar PDF da fatura:", err);
+            toast.error("Houve um problema ao gerar o PDF da fatura.", { id: toastId });
+        } finally {
+            setLoadingExport(false);
+        }
     };
 
     const handleExportFolhaIndividualPDF = async (folhaData: any) => {
@@ -5594,8 +5615,12 @@ export const HistoricoFinanceiroDashboard: React.FC = () => {
     };
 
     const handleDownloadWordFromCanvas = async (docData: any, type: 'fatura' | 'folha') => {
+        if (type === 'fatura') {
+            await handleExportFaturaPDF(docData);
+            return;
+        }
         setLoadingExport(true);
-        const toastId = toast.loading(type === 'fatura' ? "Gerando PDF da fatura..." : "Gerando PDF da folha...");
+        const toastId = toast.loading("Gerando PDF da folha...");
         const printElement = document.getElementById('fatura-print-area') || document.getElementById('documento-fatura-impressao') || faturaRef.current;
         if (printElement) {
             try {
@@ -7348,7 +7373,11 @@ export const HistoricoFinanceiroDashboard: React.FC = () => {
                         variant="blue"
                         className="relative z-20 flex-shrink-0 isolate pointer-events-auto no-print"
                         onClick={async () => {
-                          await handleDownloadWordFromCanvas(viewDoc.data, viewDoc.type);
+                          if (viewDoc.type === 'fatura') {
+                            await handleExportFaturaPDF(viewDoc.data);
+                          } else {
+                            await handleDownloadWordFromCanvas(viewDoc.data, viewDoc.type);
+                          }
                         }}
                         disabled={loadingExport}
                       >
