@@ -343,6 +343,7 @@ export const Profissionais: React.FC<ProfissionaisProps> = ({
     meiIrregular: false,
     sexo: '' as string,
     dataNascimento: '',
+    dataCadastro: '',
     idade: undefined as number | string | undefined,
     profissao: '' as string,
     rg: '',
@@ -378,13 +379,42 @@ export const Profissionais: React.FC<ProfissionaisProps> = ({
     grauParentescoTitular: '',
   });
 
-  // Convert YYYY-MM-DD from Firebase DB to DD/MM/AAAA for state/input
-  const formatDbDateToInput = (dateStr: string | undefined): string => {
+  // Returns current local system date formatted as DD/MM/AAAA
+  const getTodayFormatted = (): string => {
+    const now = new Date();
+    const d = String(now.getDate()).padStart(2, '0');
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const y = now.getFullYear();
+    return `${d}/${m}/${y}`;
+  };
+
+  // Convert YYYY-MM-DD, ISO string, or Firestore Timestamp from Firebase DB to DD/MM/AAAA for state/input
+  const formatDbDateToInput = (dateVal: any): string => {
+    if (!dateVal) return '';
+    if (typeof dateVal === 'object' && typeof dateVal.toDate === 'function') {
+      const dt: Date = dateVal.toDate();
+      if (!isNaN(dt.getTime())) {
+        const d = String(dt.getDate()).padStart(2, '0');
+        const m = String(dt.getMonth() + 1).padStart(2, '0');
+        return `${d}/${m}/${dt.getFullYear()}`;
+      }
+      return '';
+    }
+    const dateStr = String(dateVal).trim();
     if (!dateStr) return '';
     const regexYmd = /^\d{4}-\d{2}-\d{2}$/;
     if (regexYmd.test(dateStr)) {
       const [y, m, d] = dateStr.split('-');
       return `${d}/${m}/${y}`;
+    }
+    const regexIso = /^\d{4}-\d{2}-\d{2}T/;
+    if (regexIso.test(dateStr)) {
+      const dt = new Date(dateStr);
+      if (!isNaN(dt.getTime())) {
+        const d = String(dt.getDate()).padStart(2, '0');
+        const m = String(dt.getMonth() + 1).padStart(2, '0');
+        return `${d}/${m}/${dt.getFullYear()}`;
+      }
     }
     return dateStr;
   };
@@ -428,12 +458,22 @@ export const Profissionais: React.FC<ProfissionaisProps> = ({
     return '';
   };
 
+  // Mask helper for date inputs (DD/MM/AAAA)
+  const applyDateMask = (rawValue: string): string => {
+    let val = rawValue.replace(/\D/g, '').slice(0, 8);
+    val = val.replace(/(\d{2})(\d)/, '$1/$2');
+    val = val.replace(/(\d{2})(\d)/, '$1/$2');
+    return val;
+  };
+
   // Mask function for birthday input (DD/MM/AAAA)
   const handleDateChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    let val = e.target.value.replace(/\D/g, '');
-    val = val.replace(/(\d{2})(\d)/, '$1/$2');
-    val = val.replace(/(\d{2})(\d)/, '$1/$2');
-    setFormData(prev => ({ ...prev, dataNascimento: val }));
+    setFormData(prev => ({ ...prev, dataNascimento: applyDateMask(e.target.value) }));
+  };
+
+  // Mask function for registration date input (DD/MM/AAAA)
+  const handleDataCadastroChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setFormData(prev => ({ ...prev, dataCadastro: applyDateMask(e.target.value) }));
   };
 
   // Calculate age based on dataNascimento
@@ -494,6 +534,7 @@ export const Profissionais: React.FC<ProfissionaisProps> = ({
         meiIrregular: prof.meiIrregular ?? false,
         sexo: prof.sexo || 'Masculino',
         dataNascimento: formatDbDateToInput(prof.dataNascimento || ''),
+        dataCadastro: formatDbDateToInput(prof.dataCadastro ?? prof.createdAt ?? ''),
         idade: prof.idade,
         profissao: prof.profissao || 'Cuidadora(o)',
         rg: prof.rg || '',
@@ -537,6 +578,7 @@ export const Profissionais: React.FC<ProfissionaisProps> = ({
         meiIrregular: false,
         sexo: '',
         dataNascimento: '',
+        dataCadastro: getTodayFormatted(),
         idade: undefined,
         profissao: '',
         rg: '',
@@ -1355,6 +1397,7 @@ export const Profissionais: React.FC<ProfissionaisProps> = ({
           meiIrregular: updated.meiIrregular ?? false,
           sexo: updated.sexo || 'Masculino',
           dataNascimento: formatDbDateToInput(updated.dataNascimento || ''),
+          dataCadastro: formatDbDateToInput(updated.dataCadastro ?? updated.createdAt ?? ''),
           idade: updated.idade,
           profissao: updated.profissao || 'Cuidadora(o)',
           rg: updated.rg || '',
@@ -1404,6 +1447,7 @@ export const Profissionais: React.FC<ProfissionaisProps> = ({
           meiIrregular: created.meiIrregular ?? false,
           sexo: created.sexo || 'Masculino',
           dataNascimento: formatDbDateToInput(created.dataNascimento || ''),
+          dataCadastro: formatDbDateToInput(created.dataCadastro ?? created.createdAt ?? ''),
           idade: created.idade,
           profissao: created.profissao || 'Cuidadora(o)',
           rg: created.rg || '',
@@ -3045,6 +3089,17 @@ export const Profissionais: React.FC<ProfissionaisProps> = ({
                       <div className="space-y-1">
                         <label className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Telefone (Obrigatório)</label>
                         <input type="tel" value={formData.telefone} onChange={e => setFormData({...formData, telefone: mascaraTelefone(e.target.value)})} maxLength={15} className="p-2 border border-gray-200 rounded-lg text-xs w-full focus:ring-1 focus:ring-[#1a3c2e] focus:border-transparent outline-none bg-white text-gray-800" required />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Data de Cadastro</label>
+                        <input
+                          type="text"
+                          maxLength={10}
+                          placeholder="DD/MM/AAAA"
+                          value={formData.dataCadastro}
+                          onChange={handleDataCadastroChange}
+                          className="p-2 border border-gray-200 rounded-lg text-xs w-full focus:ring-1 focus:ring-[#1a3c2e] focus:border-transparent outline-none bg-white text-gray-800"
+                        />
                       </div>
                     </CardBase>
 

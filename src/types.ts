@@ -27,6 +27,7 @@ export interface Profissional {
   email?: string;
   status: 'Ativo' | 'Inativo';
   createdAt: string;
+  dataCadastro?: string;
   dadosBancarios?: DadosBancarios;
   foto?: string;
   temMei?: boolean;
