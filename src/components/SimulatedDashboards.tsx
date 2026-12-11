@@ -921,6 +921,17 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
       const parseDebitDateString = (val: any): string => {
         if (!val) return '';
         try {
+          if (typeof val === 'string') {
+            const trimmed = val.trim();
+            const ymdMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+            if (ymdMatch) {
+              return trimmed;
+            }
+            const brMatch = trimmed.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+            if (brMatch) {
+              return `${brMatch[3]}-${brMatch[2]}-${brMatch[1]}`;
+            }
+          }
           let dObj: Date;
           if (typeof val?.toDate === 'function') {
             dObj = val.toDate();
@@ -931,6 +942,7 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
           } else {
             dObj = new Date(val);
           }
+          if (isNaN(dObj.getTime())) return '';
           const yr = dObj.getFullYear();
           const mo = String(dObj.getMonth() + 1).padStart(2, '0');
           const dy = String(dObj.getDate()).padStart(2, '0');
@@ -1059,6 +1071,17 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
         const parseDebitDateString = (val: any): string => {
           if (!val) return '';
           try {
+            if (typeof val === 'string') {
+              const trimmed = val.trim();
+              const ymdMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+              if (ymdMatch) {
+                return trimmed;
+              }
+              const brMatch = trimmed.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+              if (brMatch) {
+                return `${brMatch[3]}-${brMatch[2]}-${brMatch[1]}`;
+              }
+            }
             let dObj: Date;
             if (typeof val.toDate === 'function') {
               dObj = val.toDate();
@@ -1069,6 +1092,7 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
             } else {
               dObj = new Date(val);
             }
+            if (isNaN(dObj.getTime())) return '';
             const yr = dObj.getFullYear();
             const mo = String(dObj.getMonth() + 1).padStart(2, '0');
             const dy = String(dObj.getDate()).padStart(2, '0');
@@ -1671,8 +1695,16 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
           return;
         }
 
+        const agendsValidos = agends.filter((ag: any) => {
+          if (ag.considerarFalta || ag.status === 'falta' || ag.status === 'Falta' || ag.status === 'Cancelado' || ag.status === 'cancelado') {
+            return false;
+          }
+          const vals = getAgendamentoCalculatedValues(ag);
+          return (vals.totalReceber || 0) > 0;
+        });
+
         let somaRepasses = 0; let somaAjudas = 0;
-        agends.forEach(ag => {
+        agendsValidos.forEach(ag => {
             const vals = getAgendamentoCalculatedValues(ag);
             somaRepasses += vals.valorRepasseFinal;
             somaAjudas += vals.ajudaCusto;
@@ -1682,7 +1714,7 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
         
         const debDocsForProf = debitosNoPeriodo.filter(d => 
             ((profId && d.idProfissional === profId) || 
-            d.nomeProfissional.toLowerCase() === profName.toLowerCase()) &&
+            (d.nomeProfissional && d.nomeProfissional.toLowerCase() === profName.toLowerCase())) &&
             (d.status === 'pendente' || d.status === undefined)
         );
 
@@ -1711,10 +1743,32 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
         const anoFormatado = retroYear;
         const textoMotivo = 'RETENÇÃO DE GUIA MEI';
 
-        // Deduct MEI value if temMei
-        if (profissional && profissional.temMei && !profissional.meiIrregular && valorMeiGlobal > 0) {
-            valorLiquido -= valorMeiGlobal;
+        const jaPossuiDebitoMeiPendente = debDocsForProf.some(d =>
+          String(d.motivo || '').toUpperCase().includes('MEI')
+        );
+        const deveAplicarMeiAuto = Boolean(
+          profissional &&
+          profissional.temMei &&
+          !profissional.meiIrregular &&
+          valorMeiGlobal > 0 &&
+          !jaPossuiDebitoMeiPendente
+        );
 
+        // Deduct MEI value if temMei and no pending MEI debit already exists
+        if (deveAplicarMeiAuto) {
+            valorLiquido -= valorMeiGlobal;
+            finalTotalDebitos += valorMeiGlobal;
+        }
+
+        // 3. Bloqueio de Emissão Zerada (antes de gravar débito MEI automático no Firestore)
+        if (valorLiquido <= 0) {
+          toast.error('Não é possível gerar uma folha com valor zerado ou negativo.');
+          setIsSaving(false);
+          return;
+        }
+
+        let createdMeiDebit: any = null;
+        if (deveAplicarMeiAuto) {
             // Injetar o débito descritivo ("Retenção de Guia MEI")
             const autoDebit = {
               idProfissional: profId || 'prof-desconhecido',
@@ -1724,16 +1778,8 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
               motivo: textoMotivo,
               status: 'descontado' as const
             };
-            const savedDebit = await addDebitoProfissional(autoDebit);
-            listDebs.push(savedDebit);
-            finalTotalDebitos += valorMeiGlobal;
-        }
-
-        // 3. Bloqueio de Emissão Zerada
-        if (valorLiquido <= 0) {
-          toast.error('Não é possível gerar uma folha com valor zerado ou negativo.');
-          setIsSaving(false);
-          return;
+            createdMeiDebit = await addDebitoProfissional(autoDebit);
+            listDebs.push(createdMeiDebit);
         }
 
         const savedFolha = await addFolhaPagamento({
@@ -1746,7 +1792,7 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
             valorLiquidoReceber: valorLiquido,
             status: 'Fechada',
             historicoDebitos: listDebs,
-            plantoesCongelados: agends
+            plantoesCongelados: agendsValidos
         });
 
         // 3. Liquidação (Baixa) Automática de débitos pendentes que entraram no cálculo
@@ -1759,10 +1805,9 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
         }
 
         // Associa a folha ao débito MEI automático se existir no histórico
-        const meiDebit = listDebs.find(d => d.id !== 'virtual-mei-debit' && (d.motivo === textoMotivo || (d.motivo && d.motivo.startsWith('RETENÇÃO DE GUIA MEI'))));
-        if (meiDebit && meiDebit.id) {
+        if (createdMeiDebit && createdMeiDebit.id) {
           await updateDebitoProfissional({
-            ...meiDebit,
+            ...createdMeiDebit,
             status: 'descontado',
             folhaIdVinculada: savedFolha.id
           });
@@ -1904,10 +1949,18 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
           return { success: false, skipped: true, name: profName, reason: 'Folha já emitida para este período' };
         }
 
-        // 4. Apuração de Plantões, Ajudas de Custo e Débitos
+        // 4. Apuração de Plantões, Ajudas de Custo e Débitos (excluindo faltas e cancelados)
+        const agendsValidos = agends.filter((ag: any) => {
+          if (ag.considerarFalta || ag.status === 'falta' || ag.status === 'Falta' || ag.status === 'Cancelado' || ag.status === 'cancelado') {
+            return false;
+          }
+          const vals = getAgendamentoCalculatedValues(ag);
+          return (vals.totalReceber || 0) > 0;
+        });
+
         let somaRepasses = 0;
         let somaAjudas = 0;
-        agends.forEach(ag => {
+        agendsValidos.forEach(ag => {
           const vals = getAgendamentoCalculatedValues(ag);
           somaRepasses += vals.valorRepasseFinal;
           somaAjudas += vals.ajudaCusto;
@@ -1927,11 +1980,35 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
         const listDebs = [...debDocsForProf];
         let finalTotalDebitos = totalDebitos;
 
-        // Dedução de taxa MEI quando aplicável
-        let createdMeiDebit: any = null;
-        if (profissional.temMei && !profissional.meiIrregular && valorMeiGlobal > 0) {
-          valorLiquido -= valorMeiGlobal;
+        const jaPossuiDebitoMeiPendente = debDocsForProf.some(d =>
+          String(d.motivo || '').toUpperCase().includes('MEI')
+        );
+        const deveAplicarMeiAuto = Boolean(
+          profissional.temMei &&
+          !profissional.meiIrregular &&
+          valorMeiGlobal > 0 &&
+          !jaPossuiDebitoMeiPendente
+        );
 
+        // Dedução de taxa MEI quando aplicável (sem duplicar caso já exista débito MEI pendente)
+        if (deveAplicarMeiAuto) {
+          valorLiquido -= valorMeiGlobal;
+          finalTotalDebitos += valorMeiGlobal;
+        }
+
+        // 5. Bloqueio de Emissão Zerada ou Negativa (antes de gravar o débito MEI automático)
+        if (valorLiquido <= 0) {
+          console.warn(`[processBatchPayroll] Pulando profissional ${profName}: valor líquido zerado ou negativo (R$ ${valorLiquido})`);
+          return {
+            success: false,
+            skipped: true,
+            name: profName,
+            reason: `Valor líquido zerado ou negativo (R$ ${valorLiquido.toFixed(2)})`
+          };
+        }
+
+        let createdMeiDebit: any = null;
+        if (deveAplicarMeiAuto) {
           const autoDebit = {
             idProfissional: pId,
             nomeProfissional: profName,
@@ -1942,18 +2019,6 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
           };
           createdMeiDebit = await addDebitoProfissional(autoDebit);
           listDebs.push(createdMeiDebit);
-          finalTotalDebitos += valorMeiGlobal;
-        }
-
-        // 5. Bloqueio de Emissão Zerada ou Negativa
-        if (valorLiquido <= 0) {
-          console.warn(`[processBatchPayroll] Pulando profissional ${profName}: valor líquido zerado ou negativo (R$ ${valorLiquido})`);
-          return {
-            success: false,
-            skipped: true,
-            name: profName,
-            reason: `Valor líquido zerado ou negativo (R$ ${valorLiquido.toFixed(2)})`
-          };
         }
 
         // 6. Gravação da Folha de Pagamento
@@ -1967,7 +2032,7 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
           valorLiquidoReceber: valorLiquido,
           status: 'Fechada',
           historicoDebitos: listDebs,
-          plantoesCongelados: agends
+          plantoesCongelados: agendsValidos
         });
 
         // 7. Liquidação (Baixa) Automática de débitos pendentes vinculados em paralelo
@@ -3959,9 +4024,17 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
                           return !jaPossuiFolha;
                         })
                         .map(([profName, agends]) => {
+                          const agendsValidos = agends.filter((ag: any) => {
+                            if (ag.considerarFalta || ag.status === 'falta' || ag.status === 'Falta' || ag.status === 'Cancelado' || ag.status === 'cancelado') {
+                              return false;
+                            }
+                            const vals = getAgendamentoCalculatedValues(ag);
+                            return (vals.totalReceber || 0) > 0;
+                          });
+
                           let somaRepasses = 0;
                           let somaAjudas = 0;
-                          agends.forEach(ag => {
+                          agendsValidos.forEach(ag => {
                             const vals = getAgendamentoCalculatedValues(ag);
                             somaRepasses += vals.valorRepasseFinal;
                             somaAjudas += vals.ajudaCusto;
@@ -3974,7 +4047,7 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
                           
                           const debDocsForProf = debitosNoPeriodo.filter(d => 
                             ((profId && d.idProfissional === profId) || 
-                            d.nomeProfissional.toLowerCase() === profName.toLowerCase()) &&
+                            (d.nomeProfissional && d.nomeProfissional.toLowerCase() === profName.toLowerCase())) &&
                             (d.status === 'pendente' || d.status === undefined)
                           );
                           const totalDebitos = debDocsForProf.reduce((sum, d) => sum + d.valor, 0);
@@ -3984,8 +4057,11 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
                           let finalValorLiquidoReceber = (somaRepasses + somaAjudas) - totalDebitos;
 
                           const valorMeiGlobal = parseFloat(String(valorMei || 0));
+                          const jaPossuiDebitoMeiPendente = debDocsForProf.some(d =>
+                            String(d.motivo || '').toUpperCase().includes('MEI')
+                          );
 
-                          if (temMei && valorMeiGlobal > 0) {
+                          if (temMei && valorMeiGlobal > 0 && !jaPossuiDebitoMeiPendente) {
                             const parts = dataInicial.split('-');
                             const month = parts[1] ? parseInt(parts[1], 10) : referenciaMes;
                             const year = parts[0] ? parseInt(parts[0], 10) : referenciaAno;
@@ -7235,6 +7311,21 @@ export const HistoricoFinanceiroDashboard: React.FC = () => {
             };
             const formatDateBR = (dateVal: any): string => {
                 if (!dateVal) return '';
+                if (typeof dateVal === 'object') {
+                    try {
+                        let d: Date | null = null;
+                        if (typeof dateVal.toDate === 'function') d = dateVal.toDate();
+                        else if (dateVal instanceof Date) d = dateVal;
+                        else if (dateVal.seconds) d = new Date(dateVal.seconds * 1000);
+                        if (d && !isNaN(d.getTime())) {
+                            const day = String(d.getDate()).padStart(2, '0');
+                            const month = String(d.getMonth() + 1).padStart(2, '0');
+                            const year = d.getFullYear();
+                            return `${day}/${month}/${year}`;
+                        }
+                    } catch {}
+                    return '';
+                }
                 const dateStr = String(dateVal).trim();
                 const isoMatch = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})/);
                 if (isoMatch) {
@@ -7570,7 +7661,7 @@ export const HistoricoFinanceiroDashboard: React.FC = () => {
                               <div className="mt-2 text-right">
                                 <span className="text-[11px] text-slate-500 font-medium block" style={{ color: '#64748b' }}>Valor Total Previsto:</span>
                                 <p className="text-xl font-black text-[#1a3c2e] font-mono leading-none mt-1" style={{ color: '#1a3c2e' }}>
-                                  R$ {valorTotalCorrigido.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  R$ {(viewDoc.type === 'folha' ? totalSomaPlantoes : valorTotalCorrigido).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                 </p>
                               </div>
                             </div>
@@ -7726,12 +7817,40 @@ export const HistoricoFinanceiroDashboard: React.FC = () => {
                           )}
 
                           {/* Seção de Descontos / Débitos na Folha */}
-                          {viewDoc.type === 'folha' && viewDoc.data.valorTotalDebitos > 0 && (
+                          {viewDoc.type === 'folha' && (Number(viewDoc.data.valorTotalDebitos || 0) > 0 || (Array.isArray(viewDoc.data.historicoDebitos) && viewDoc.data.historicoDebitos.length > 0)) && (
                             <div className="rounded-lg overflow-hidden border border-red-200 mb-5" style={{ borderRadius: '8px', border: '1px solid #fecaca', width: '100%' }}>
                               <div style={{ backgroundColor: '#991b1b', color: '#ffffff', padding: '6px 12px', fontWeight: 700, fontSize: '11px', textTransform: 'uppercase', letterSpacing: 'normal', fontFamily: 'Arial, Helvetica, sans-serif' }}>
                                 Descontos / Débitos Aplicados
                               </div>
-                              <div className="p-3 flex justify-between items-center text-xs" style={{ backgroundColor: '#fef2f2', padding: '12px', fontFamily: 'Arial, Helvetica, sans-serif' }}>
+                              {Array.isArray(viewDoc.data.historicoDebitos) && viewDoc.data.historicoDebitos.length > 0 && (
+                                <table className="w-full text-xs border-collapse table-fixed" style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'collapse', fontFamily: 'Arial, Helvetica, sans-serif' }}>
+                                  <thead>
+                                    <tr style={{ backgroundColor: '#fee2e2', color: '#7f1d1d', borderBottom: '1px solid #fecaca' }}>
+                                      <th style={{ padding: '6px 8px', textAlign: 'center', width: '18%', fontSize: '10px', textTransform: 'uppercase', fontWeight: 700, letterSpacing: 'normal' }}>Data</th>
+                                      <th style={{ padding: '6px 8px', textAlign: 'left', width: '58%', fontSize: '10px', textTransform: 'uppercase', fontWeight: 700, letterSpacing: 'normal' }}>Descrição / Motivo</th>
+                                      <th style={{ padding: '6px 8px', textAlign: 'right', width: '24%', fontSize: '10px', textTransform: 'uppercase', fontWeight: 700, letterSpacing: 'normal', whiteSpace: 'nowrap' }}>Valor (R$)</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-red-100">
+                                    {viewDoc.data.historicoDebitos.map((deb: any, idx: number) => (
+                                      <tr key={deb.id || idx} style={{ backgroundColor: idx % 2 === 0 ? '#ffffff' : '#fef2f2' }}>
+                                        <td style={{ padding: '6px 8px', textAlign: 'center', color: '#7f1d1d', fontFamily: 'Arial, Helvetica, sans-serif', letterSpacing: 'normal' }}>
+                                          {formatDateBR(deb.data) || '---'}
+                                        </td>
+                                        <td style={{ padding: '6px 8px', textAlign: 'left', fontWeight: 500, color: '#7f1d1d', wordBreak: 'break-word', fontFamily: 'Arial, Helvetica, sans-serif', letterSpacing: 'normal' }}>
+                                          {deb.motivo && String(deb.motivo).toUpperCase().includes('RETENÇÃO DE GUIA MEI')
+                                            ? 'RETENÇÃO DE GUIA MEI'
+                                            : (deb.motivo || deb.descricao || 'Débito / Desconto')}
+                                        </td>
+                                        <td style={{ padding: '6px 8px', textAlign: 'right', color: '#b91c1c', fontWeight: 700, fontFamily: 'Arial, Helvetica, sans-serif', letterSpacing: 'normal', whiteSpace: 'nowrap' }}>
+                                          - R$ {(Number(deb.valor) || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              )}
+                              <div className="p-3 flex justify-between items-center text-xs" style={{ backgroundColor: '#fef2f2', padding: '10px 12px', borderTop: Array.isArray(viewDoc.data.historicoDebitos) && viewDoc.data.historicoDebitos.length > 0 ? '1px solid #fecaca' : 'none', fontFamily: 'Arial, Helvetica, sans-serif' }}>
                                 <span className="font-medium" style={{ color: '#7f1d1d' }}>Total de Débitos / Descontos da Folha:</span>
                                 <span className="font-bold whitespace-nowrap" style={{ color: '#b91c1c', fontFamily: 'Arial, Helvetica, sans-serif', letterSpacing: 'normal' }}>
                                   - R$ {Number(viewDoc.data.valorTotalDebitos || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}

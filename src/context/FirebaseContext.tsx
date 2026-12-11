@@ -19,6 +19,7 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
+  deleteField,
   addDoc,
   writeBatch,
   onSnapshot,
@@ -2238,24 +2239,80 @@ const sanitizarParaFirestore = (obj: any): any => {
   };
 
   const deleteFolhaPagamento = async (id: string) => {
+    const revertLocalDebitos = () => {
+      const updatedDebs = debitosProfissionais
+        .filter(d => !(d.folhaIdVinculada === id && String(d.motivo || '').toUpperCase().includes('RETENÇÃO DE GUIA MEI')))
+        .map(d => {
+          if (d.folhaIdVinculada === id) {
+            const { folhaIdVinculada: _removed, ...rest } = d as any;
+            return { ...rest, status: 'pendente' as const };
+          }
+          return d;
+        });
+      setDebitosProfissionais(updatedDebs);
+      saveContingencyItem('contingency_debitos', updatedDebs);
+    };
+
     if (isQuotaExceeded) {
       const updatedList = folhasPagamento.filter((f) => f.id !== id);
       setFolhasPagamento(updatedList);
       saveContingencyItem('contingency_folhas', updatedList);
+      revertLocalDebitos();
       setNotification('Folha removida com sucesso (Contingência Local).');
       return;
     }
 
     try {
+      // Estornar débitos vinculados à folha excluída:
+      // - Débito automático de MEI gerado pela folha é removido (junto com sua ocorrência automática)
+      // - Débitos manuais voltam para status 'pendente' sem folhaIdVinculada
+      try {
+        const linkedDebsQuery = query(
+          collection(db, 'debitos_profissionais'),
+          where('folhaIdVinculada', '==', id)
+        );
+        const linkedDebsSnap = await getDocs(linkedDebsQuery);
+
+        for (const debDoc of linkedDebsSnap.docs) {
+          const debData = debDoc.data() as DebitoProfissional;
+          const isAutoMei = String(debData.motivo || '').toUpperCase().includes('RETENÇÃO DE GUIA MEI');
+
+          if (isAutoMei) {
+            if (debData.idProfissional) {
+              try {
+                const oclRef = collection(db, 'profissionais', debData.idProfissional, 'ocorrencias');
+                const oclSnap = await getDocs(query(oclRef, where('debitoIdOriginado', '==', debDoc.id)));
+                for (const oclDoc of oclSnap.docs) {
+                  await deleteDoc(doc(db, 'profissionais', debData.idProfissional, 'ocorrencias', oclDoc.id));
+                }
+              } catch (errOcl) {
+                console.warn('Erro ao reverter ocorrência automática de MEI:', errOcl);
+              }
+            }
+            await deleteDoc(doc(db, 'debitos_profissionais', debDoc.id));
+          } else {
+            await updateDoc(doc(db, 'debitos_profissionais', debDoc.id), {
+              status: 'pendente',
+              folhaIdVinculada: deleteField()
+            });
+          }
+        }
+      } catch (errRevertDebs) {
+        console.error('Erro ao estornar débitos vinculados à folha excluída:', errRevertDebs);
+      }
+
       await deleteDoc(doc(db, 'folhas_pagamento', id));
-      await addAuditLog('DELETE', 'folhas_pagamento', id, `Folha excluída`);
-      setNotification('Folha removida com sucesso.');
+      setFolhasPagamento(prev => prev.filter(f => f.id !== id));
+      revertLocalDebitos();
+      await addAuditLog('DELETE', 'folhas_pagamento', id, `Folha excluída (débitos vinculados estornados)`);
+      setNotification('Folha removida e débitos vinculados estornados com sucesso.');
     } catch (err) {
       console.error("Erro ao remover folha:", err);
       if (handleQuotaError(err, 'deleteFolhaPagamento')) {
         const updatedList = folhasPagamento.filter((f) => f.id !== id);
         setFolhasPagamento(updatedList);
         saveContingencyItem('contingency_folhas', updatedList);
+        revertLocalDebitos();
         setNotification('Folha removida com sucesso (Contingência Local).');
         return;
       }

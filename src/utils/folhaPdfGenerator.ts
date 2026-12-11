@@ -31,7 +31,7 @@ const parseDateToTimestamp = (dateStr: string): number => {
  * Considera valor base (ou valorProfissional), multiplicador de feriado e ajuda de custo.
  */
 export const getFolhaPlantaoVal = (p: any): number => {
-  const base = Number(p.valorProfissional ?? p.valorPlantao ?? 0);
+  const base = Number(p.valorRepasse ?? p.valorProfissional ?? p.valorPlantao ?? 0);
   const ajuda = Number(p.ajudaCusto || 0);
   let mult = 1.0;
   if (p.tipoDia === 'Feriado 20%') mult = 1.2;
