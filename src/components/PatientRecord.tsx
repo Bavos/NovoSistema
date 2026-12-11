@@ -358,6 +358,7 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
     userRole,
     logsAuditoria,
     faturasPacientes,
+    debitosProfissionais,
     servicosExtras,
     addAuditLog,
     addFaturaPaciente,
@@ -870,6 +871,99 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
   // Curinga shortcut modal state
   const [isCuringaShortcutModalOpen, setIsCuringaShortcutModalOpen] = useState(false);
   const [curingaShortcutData, setCuringaShortcutData] = useState<DadosAtalhoCuringa | null>(null);
+  const [isCheckingCuringaDuplicate, setIsCheckingCuringaDuplicate] = useState(false);
+
+  const normalizeDebitDateToYmd = (val: any): string => {
+    if (!val) return '';
+    try {
+      if (typeof val === 'string') {
+        const trimmed = val.trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+          return trimmed;
+        }
+        const brMatch = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+        if (brMatch) {
+          return `${brMatch[3]}-${brMatch[2].padStart(2, '0')}-${brMatch[1].padStart(2, '0')}`;
+        }
+        const dFromStr = new Date(trimmed);
+        if (!isNaN(dFromStr.getTime())) {
+          const yr = dFromStr.getFullYear();
+          const mo = String(dFromStr.getMonth() + 1).padStart(2, '0');
+          const dy = String(dFromStr.getDate()).padStart(2, '0');
+          return `${yr}-${mo}-${dy}`;
+        }
+        return '';
+      }
+      let dObj: Date | null = null;
+      if (typeof val?.toDate === 'function') {
+        dObj = val.toDate();
+      } else if (val instanceof Date) {
+        dObj = val;
+      } else if (typeof val?.seconds === 'number') {
+        dObj = new Date(val.seconds * 1000);
+      }
+      if (dObj && !isNaN(dObj.getTime())) {
+        const yr = dObj.getFullYear();
+        const mo = String(dObj.getMonth() + 1).padStart(2, '0');
+        const dy = String(dObj.getDate()).padStart(2, '0');
+        return `${yr}-${mo}-${dy}`;
+      }
+    } catch {}
+    return '';
+  };
+
+  const hasDuplicateCuringaDebit = async (
+    profId: string,
+    profNome: string,
+    shiftDateRaw: any
+  ): Promise<{ isDuplicate: boolean; formattedDate: string }> => {
+    const targetYmd = normalizeDebitDateToYmd(shiftDateRaw);
+    const formattedDate = targetYmd
+      ? targetYmd.split('-').reverse().join('/')
+      : String(shiftDateRaw || '');
+
+    if (!targetYmd) {
+      return { isDuplicate: false, formattedDate };
+    }
+
+    const normTargetProfName = removerAcentos((profNome || '').trim());
+
+    const matchesCuringaDebit = (d: any): boolean => {
+      if (!d) return false;
+      const motivoNorm = removerAcentos(String(d.motivo || '').trim());
+      if (!motivoNorm.includes('curinga')) return false;
+
+      const debYmd = normalizeDebitDateToYmd(d.data);
+      if (!debYmd || debYmd !== targetYmd) return false;
+
+      const debProfId = String(d.idProfissional || d.profissionalId || '').trim();
+      const idMatch = Boolean(profId && debProfId && debProfId === profId);
+
+      const debProfNameNorm = removerAcentos(String(d.nomeProfissional || '').trim());
+      const nameMatch = Boolean(normTargetProfName && debProfNameNorm && debProfNameNorm === normTargetProfName);
+
+      return idMatch || nameMatch;
+    };
+
+    if ((debitosProfissionais || []).some(matchesCuringaDebit)) {
+      return { isDuplicate: true, formattedDate };
+    }
+
+    if (!isQuotaExceeded && !isTestMode) {
+      try {
+        const debSnap = await getDocs(collection(db, 'debitos_profissionais'));
+        for (const debDoc of debSnap.docs) {
+          if (matchesCuringaDebit(debDoc.data())) {
+            return { isDuplicate: true, formattedDate };
+          }
+        }
+      } catch (err) {
+        console.warn('Aviso ao consultar debitos_profissionais online para validação de Curinga:', err);
+      }
+    }
+
+    return { isDuplicate: false, formattedDate };
+  };
 
   // Clipboard state for copying/pasting shifts
   const [copiedShift, setCopiedShift] = useState<Agendamento | null>(null);
@@ -8952,22 +9046,46 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
                           {(selectedShiftForDetails.isCuringa || selectedShiftForDetails.observacao?.toLowerCase().includes('curinga')) && (
                             <button
                               type="button"
-                              onClick={() => {
-                                setCuringaShortcutData({
-                                  profissionalId: selectedShiftForDetails.idProfissional || '',
-                                  profissional: selectedShiftForDetails.nomeProfissional || '',
-                                  pacienteId: selectedShiftForDetails.idPaciente || '',
-                                  paciente: paciente?.nome || '',
-                                  data: selectedShiftForDetails.data || '',
-                                  motivo: 'Curinga',
-                                  valor: viewRepasseValue + viewAjudaValue
-                                });
-                                setIsCuringaShortcutModalOpen(true);
-                                setDetailsModalOpen(false);
+                              disabled={isCheckingCuringaDuplicate}
+                              onClick={async () => {
+                                if (isCheckingCuringaDuplicate) return;
+                                setIsCheckingCuringaDuplicate(true);
+                                try {
+                                  const profId = selectedShiftForDetails.idProfissional || '';
+                                  const profNome = selectedShiftForDetails.nomeProfissional || '';
+                                  const shiftData = selectedShiftForDetails.data || '';
+
+                                  const { isDuplicate, formattedDate } = await hasDuplicateCuringaDebit(
+                                    profId,
+                                    profNome,
+                                    shiftData
+                                  );
+
+                                  if (isDuplicate) {
+                                    toast.error(
+                                      `Atenção: já existe um lançamento de CURINGA registrado em Gestão de Débitos para ${profNome || 'esta profissional'} na data ${formattedDate}.`
+                                    );
+                                    return;
+                                  }
+
+                                  setCuringaShortcutData({
+                                    profissionalId: profId,
+                                    profissional: profNome,
+                                    pacienteId: selectedShiftForDetails.idPaciente || '',
+                                    paciente: paciente?.nome || '',
+                                    data: shiftData,
+                                    motivo: 'Curinga',
+                                    valor: viewRepasseValue + viewAjudaValue
+                                  });
+                                  setIsCuringaShortcutModalOpen(true);
+                                  setDetailsModalOpen(false);
+                                } finally {
+                                  setIsCheckingCuringaDuplicate(false);
+                                }
                               }}
-                              className="flex-1 py-2 text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg border border-emerald-200 transition-all text-center flex items-center justify-center gap-1 cursor-pointer"
+                              className="flex-1 py-2 text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg border border-emerald-200 transition-all text-center flex items-center justify-center gap-1 cursor-pointer disabled:opacity-60 disabled:cursor-wait"
                             >
-                              <span>💰 Pagar</span>
+                              <span>{isCheckingCuringaDuplicate ? 'Verificando...' : '💰 Pagar'}</span>
                             </button>
                           )}
                           <button
