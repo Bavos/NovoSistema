@@ -321,6 +321,7 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
   const { 
     pacientes, 
     profissionais, 
+    plantoes,
     agendamentos,
     debitosProfissionais, 
     addDebitoProfissional, 
@@ -755,8 +756,115 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
         map.set(d.idPaciente, { id: d.idPaciente, nome: d.nomePaciente });
       }
     });
+    (faturasPacientes || []).forEach(f => {
+      const fid = f.idPaciente || (f as any).pacienteId;
+      if (fid && f.nomePaciente && !map.has(fid)) {
+        map.set(fid, { id: fid, nome: f.nomePaciente });
+      }
+    });
     return Array.from(map.values()).sort((a, b) => a.nome.localeCompare(b.nome));
-  }, [pacientes, debitosProfissionais]);
+  }, [pacientes, debitosProfissionais, faturasPacientes]);
+
+  const patientNameByIdMap = React.useMemo(() => {
+    const map = new Map<string, string>();
+    allPatientsForFilter.forEach(p => {
+      if (p.id && p.nome) map.set(p.id, p.nome);
+    });
+    return map;
+  }, [allPatientsForFilter]);
+
+  const normalizeDateToLocalYmd = (val: any): string => {
+    if (!val) return '';
+    try {
+      if (typeof val === 'string') {
+        const trimmed = val.trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+        const brMatch = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+        if (brMatch) return `${brMatch[3]}-${brMatch[2].padStart(2, '0')}-${brMatch[1].padStart(2, '0')}`;
+        const parsed = new Date(trimmed);
+        if (!isNaN(parsed.getTime())) {
+          return `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(parsed.getDate()).padStart(2, '0')}`;
+        }
+        return '';
+      }
+      let dObj: Date | null = null;
+      if (typeof val?.toDate === 'function') dObj = val.toDate();
+      else if (val instanceof Date) dObj = val;
+      else if (typeof val?.seconds === 'number') dObj = new Date(val.seconds * 1000);
+      if (dObj && !isNaN(dObj.getTime())) {
+        return `${dObj.getFullYear()}-${String(dObj.getMonth() + 1).padStart(2, '0')}-${String(dObj.getDate()).padStart(2, '0')}`;
+      }
+    } catch {}
+    return '';
+  };
+
+  const resolveDebitPacienteNome = (d: any): string => {
+    if (!d) return '';
+    const directNome = String(d.nomePaciente || d.pacienteNome || '').trim();
+    if (directNome) return directNome;
+
+    const directId = String(d.idPaciente || d.pacienteId || '').trim();
+    if (directId) {
+      const fromMap = patientNameByIdMap.get(directId);
+      if (fromMap) return fromMap;
+    }
+
+    // Fallback pela escala (agendamentos / plantoes) para a mesma profissional + data
+    const debYmd = normalizeDateToLocalYmd(d.data);
+    if (!debYmd) return '';
+
+    const normStr = (s: any) =>
+      String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+
+    const debProfId = String(d.idProfissional || d.profissionalId || '').trim();
+    const debProfNomeNorm = normStr(d.nomeProfissional);
+    const isCuringaDebit = normStr(d.motivo).includes('curinga');
+
+    const matchingAgends = (agendamentos || []).filter((ag: any) => {
+      if (!ag || ag.status === 'Cancelado' || ag.status === 'cancelado') return false;
+      const agYmd = normalizeDateToLocalYmd(ag.data);
+      if (!agYmd || agYmd !== debYmd) return false;
+
+      const idMatch = Boolean(debProfId && ag.idProfissional && String(ag.idProfissional).trim() === debProfId);
+      const nameMatch = Boolean(debProfNomeNorm && ag.nomeProfissional && normStr(ag.nomeProfissional) === debProfNomeNorm);
+      return idMatch || nameMatch;
+    });
+
+    if (matchingAgends.length > 0) {
+      const preferredAg = isCuringaDebit
+        ? (matchingAgends.find((ag: any) => ag.isCuringa || normStr(ag.observacao).includes('curinga')) || matchingAgends[0])
+        : matchingAgends[0];
+
+      const agAny = preferredAg as any;
+      const agPacNome = String(
+        agAny.nomePaciente ||
+        agAny.pacienteNome ||
+        patientNameByIdMap.get(String(agAny.idPaciente || agAny.pacienteId || '').trim()) ||
+        ''
+      ).trim();
+      if (agPacNome) return agPacNome;
+    }
+
+    const matchingPlantoes = (plantoes || []).filter((pl: any) => {
+      if (!pl || pl.status === 'Cancelado' || pl.status === 'cancelado') return false;
+      const plYmd = normalizeDateToLocalYmd(pl.data);
+      if (!plYmd || plYmd !== debYmd) return false;
+      return Boolean(debProfNomeNorm && pl.profissional && normStr(pl.profissional) === debProfNomeNorm);
+    });
+
+    if (matchingPlantoes.length > 0) {
+      const plAny = matchingPlantoes[0] as any;
+      const plPacNome = String(
+        plAny.nomePaciente ||
+        plAny.pacienteNome ||
+        patientNameByIdMap.get(String(plAny.pacienteId || plAny.idPaciente || '').trim()) ||
+        ''
+      ).trim();
+      if (plPacNome) return plPacNome;
+    }
+
+    return '';
+  };
 
   const allProfsForFilter = React.useMemo(() => {
     const map = new Map<string, { id: string; nome: string }>();
@@ -5021,9 +5129,12 @@ export const FinanceiroDashboard: React.FC<{ initialSubTab?: 'folhas' | 'debitos
                             </td>
                             <td className="py-3.5 px-5 font-semibold text-slate-800">
                               <div>{d.nomeProfissional}</div>
-                              {d.nomePaciente && (
-                                <div className="text-[10px] text-slate-400 font-normal">Paciente: {d.nomePaciente}</div>
-                              )}
+                              {(() => {
+                                const resolvedPacNome = resolveDebitPacienteNome(d);
+                                return resolvedPacNome ? (
+                                  <div className="text-[10px] text-slate-400 font-normal">Paciente: {resolvedPacNome}</div>
+                                ) : null;
+                              })()}
                             </td>
                             <td className="py-3.5 px-5 text-slate-500">{formatDebitDateDisplay(d.data)}</td>
                             <td className="py-3.5 px-5">

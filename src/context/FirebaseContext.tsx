@@ -2100,8 +2100,16 @@ const sanitizarParaFirestore = (obj: any): any => {
   };
 
   const updateDebitoProfissional = async (debito: DebitoProfissional) => {
+    const payload: Record<string, any> = {};
+    Object.keys(debito).forEach((key) => {
+      const val = (debito as any)[key];
+      if (val !== undefined) {
+        payload[key] = val;
+      }
+    });
+
     if (isQuotaExceeded) {
-      const updatedList = debitosProfissionais.map((d) => (d.id === debito.id ? debito : d));
+      const updatedList = debitosProfissionais.map((d) => (d.id === debito.id ? { ...d, ...payload } as DebitoProfissional : d));
       setDebitosProfissionais(updatedList);
       saveContingencyItem('contingency_debitos', updatedList);
       setNotification(`Débito de R$ ${debito.valor} atualizado com sucesso (Contingência Local).`);
@@ -2109,13 +2117,13 @@ const sanitizarParaFirestore = (obj: any): any => {
     }
 
     try {
-      await setDoc(doc(db, 'debitos_profissionais', debito.id), debito);
+      await setDoc(doc(db, 'debitos_profissionais', debito.id), payload, { merge: true });
       await addAuditLog('UPDATE', 'debitos_profissionais', debito.id, `Débito atualizado para o profissional ${debito.nomeProfissional}: R$ ${debito.valor}`);
       setNotification(`Débito de R$ ${debito.valor} atualizado com sucesso.`);
     } catch (err) {
       console.error("Erro ao atualizar débito:", err);
       if (handleQuotaError(err, 'updateDebitoProfissional')) {
-        const updatedList = debitosProfissionais.map((d) => (d.id === debito.id ? debito : d));
+        const updatedList = debitosProfissionais.map((d) => (d.id === debito.id ? { ...d, ...payload } as DebitoProfissional : d));
         setDebitosProfissionais(updatedList);
         saveContingencyItem('contingency_debitos', updatedList);
         setNotification(`Débito de R$ ${debito.valor} atualizado com sucesso (Contingência Local).`);

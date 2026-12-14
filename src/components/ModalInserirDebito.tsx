@@ -209,6 +209,66 @@ export const ModalInserirDebito: React.FC<ModalInserirDebitoProps> = ({
   const [newDebitObservacao, setNewDebitObservacao] = useState('');
   const [isInsertingDebit, setIsInsertingDebit] = useState(false);
 
+  // Opções de profissionais (garante exibição do profissional atual em edição mesmo se inativo)
+  const profissionalOptions = React.useMemo(() => {
+    const opts = activeProfissionais.map(p => ({
+      id: p.id,
+      label: p.nome,
+      sublabel: p.especialidade || p.profissao || undefined
+    }));
+    const existingIds = new Set(opts.map(o => o.id));
+    if (editingDebit?.idProfissional && !existingIds.has(editingDebit.idProfissional)) {
+      const matchedAny = profissionais.find(p => p.id === editingDebit.idProfissional);
+      opts.unshift({
+        id: editingDebit.idProfissional,
+        label: editingDebit.nomeProfissional || matchedAny?.nome || 'Profissional vinculado',
+        sublabel: matchedAny?.especialidade || matchedAny?.profissao || undefined
+      });
+    }
+    return opts;
+  }, [activeProfissionais, profissionais, editingDebit]);
+
+  // Opções de pacientes (garante exibição do paciente vinculado mesmo fora da página atual ou desativado)
+  const pacienteOptions = React.useMemo(() => {
+    const opts = activePacientes.map(p => ({
+      id: p.id,
+      label: p.nome
+    }));
+    const existingIds = new Set(opts.map(o => o.id));
+
+    if (editingDebit?.idPaciente && !existingIds.has(editingDebit.idPaciente)) {
+      const matchedAny = pacientes.find(p => p.id === editingDebit.idPaciente);
+      opts.unshift({
+        id: editingDebit.idPaciente,
+        label: editingDebit.nomePaciente || matchedAny?.nome || 'Paciente vinculado'
+      });
+      existingIds.add(editingDebit.idPaciente);
+    } else if (editingDebit && !editingDebit.idPaciente && editingDebit.nomePaciente) {
+      const legacyId = `__legacy_pac__:${editingDebit.nomePaciente}`;
+      if (!existingIds.has(legacyId)) {
+        opts.unshift({ id: legacyId, label: editingDebit.nomePaciente });
+        existingIds.add(legacyId);
+      }
+    }
+
+    if (dadosAtalhoCuringa?.pacienteId && !existingIds.has(dadosAtalhoCuringa.pacienteId)) {
+      const matchedAny = pacientes.find(p => p.id === dadosAtalhoCuringa.pacienteId);
+      opts.unshift({
+        id: dadosAtalhoCuringa.pacienteId,
+        label: dadosAtalhoCuringa.paciente || matchedAny?.nome || 'Paciente vinculado'
+      });
+      existingIds.add(dadosAtalhoCuringa.pacienteId);
+    } else if (!editingDebit && dadosAtalhoCuringa && !dadosAtalhoCuringa.pacienteId && dadosAtalhoCuringa.paciente) {
+      const legacyId = `__legacy_pac__:${dadosAtalhoCuringa.paciente}`;
+      if (!existingIds.has(legacyId)) {
+        opts.unshift({ id: legacyId, label: dadosAtalhoCuringa.paciente });
+        existingIds.add(legacyId);
+      }
+    }
+
+    return opts;
+  }, [activePacientes, pacientes, editingDebit, dadosAtalhoCuringa]);
+
   // Inicialização e reinicialização dos estados com base na prioridade exigida
   useEffect(() => {
     if (!isOpen) return;
@@ -216,24 +276,36 @@ export const ModalInserirDebito: React.FC<ModalInserirDebitoProps> = ({
     if (editingDebit) {
       // a) Se houver dados de Edição (lógica que já existe), use-os.
       setNewDebitProfId(editingDebit.idProfissional || '');
-      setNewDebitPacienteId(editingDebit.idPaciente || '');
+      let editPacId = editingDebit.idPaciente || '';
+      if (!editPacId && editingDebit.nomePaciente) {
+        const normEditPac = editingDebit.nomePaciente.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+        const foundPac = pacientes.find(
+          p => p.nome.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim() === normEditPac
+        );
+        editPacId = foundPac ? foundPac.id : `__legacy_pac__:${editingDebit.nomePaciente}`;
+      }
+      setNewDebitPacienteId(editPacId);
       setNewDebitValor(editingDebit.valor !== undefined && editingDebit.valor !== null ? formatarMoeda(editingDebit.valor) : '');
       setNewDebitMotivo(editingDebit.motivo || 'Curinga');
       setNewDebitObservacao(editingDebit.observacao || editingDebit.observacoes || '');
       
       if (editingDebit.data) {
-        let dObj: Date;
-        if (typeof editingDebit.data.toDate === 'function') {
-          dObj = editingDebit.data.toDate();
-        } else if (editingDebit.data.seconds) {
-          dObj = new Date(editingDebit.data.seconds * 1000);
+        if (typeof editingDebit.data === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(editingDebit.data.trim())) {
+          setNewDebitDate(editingDebit.data.trim());
         } else {
-          dObj = new Date(editingDebit.data);
+          let dObj: Date;
+          if (typeof editingDebit.data.toDate === 'function') {
+            dObj = editingDebit.data.toDate();
+          } else if (editingDebit.data.seconds) {
+            dObj = new Date(editingDebit.data.seconds * 1000);
+          } else {
+            dObj = new Date(editingDebit.data);
+          }
+          const yr = dObj.getFullYear();
+          const mo = String(dObj.getMonth() + 1).padStart(2, '0');
+          const dy = String(dObj.getDate()).padStart(2, '0');
+          setNewDebitDate(`${yr}-${mo}-${dy}`);
         }
-        const yr = dObj.getFullYear();
-        const mo = String(dObj.getMonth() + 1).padStart(2, '0');
-        const dy = String(dObj.getDate()).padStart(2, '0');
-        setNewDebitDate(`${yr}-${mo}-${dy}`);
       } else {
         setNewDebitDate('');
       }
@@ -250,14 +322,14 @@ export const ModalInserirDebito: React.FC<ModalInserirDebitoProps> = ({
       }
       setNewDebitProfId(pId);
 
-      // Procurar paciente pelo ID ou nome
+      // Procurar paciente pelo ID ou nome (incluindo fallback caso não esteja na página atual)
       let pacId = dadosAtalhoCuringa.pacienteId || '';
       if (!pacId && dadosAtalhoCuringa.paciente) {
-        const normSearchPac = dadosAtalhoCuringa.paciente.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-        const found = activePacientes.find(
-          p => p.nome.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '') === normSearchPac
-        );
-        if (found) pacId = found.id;
+        const normSearchPac = dadosAtalhoCuringa.paciente.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+        const found =
+          activePacientes.find(p => p.nome.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim() === normSearchPac) ||
+          pacientes.find(p => p.nome.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim() === normSearchPac);
+        pacId = found ? found.id : `__legacy_pac__:${dadosAtalhoCuringa.paciente}`;
       }
       setNewDebitPacienteId(pacId);
 
@@ -303,15 +375,35 @@ export const ModalInserirDebito: React.FC<ModalInserirDebitoProps> = ({
       return;
     }
 
-    const profSelected = activeProfissionais.find(p => p.id === newDebitProfId);
+    const profSelected =
+      activeProfissionais.find(p => p.id === newDebitProfId) ||
+      (editingDebit && editingDebit.idProfissional === newDebitProfId
+        ? (profissionais.find(p => p.id === newDebitProfId) || { id: editingDebit.idProfissional, nome: editingDebit.nomeProfissional })
+        : undefined);
     if (!profSelected) {
       toast.error('Profissional selecionado inválido ou inativo.');
       return;
     }
 
-    const patientSelected = activePacientes.find(p => p.id === newDebitPacienteId);
-    const idPaciente = patientSelected ? patientSelected.id : '';
-    const nomePaciente = patientSelected ? patientSelected.nome : '';
+    const patientSelected =
+      activePacientes.find(p => p.id === newDebitPacienteId) ||
+      pacientes.find(p => p.id === newDebitPacienteId);
+
+    let idPaciente = patientSelected ? patientSelected.id : '';
+    let nomePaciente = patientSelected ? patientSelected.nome : '';
+
+    if (!patientSelected && newDebitPacienteId) {
+      if (newDebitPacienteId.startsWith('__legacy_pac__:')) {
+        idPaciente = '';
+        nomePaciente = newDebitPacienteId.replace('__legacy_pac__:', '');
+      } else if (editingDebit && editingDebit.idPaciente === newDebitPacienteId) {
+        idPaciente = editingDebit.idPaciente;
+        nomePaciente = editingDebit.nomePaciente || '';
+      } else if (dadosAtalhoCuringa && dadosAtalhoCuringa.pacienteId === newDebitPacienteId) {
+        idPaciente = dadosAtalhoCuringa.pacienteId;
+        nomePaciente = dadosAtalhoCuringa.paciente || '';
+      }
+    }
 
     setIsInsertingDebit(true);
     try {
@@ -319,6 +411,7 @@ export const ModalInserirDebito: React.FC<ModalInserirDebitoProps> = ({
       const dateObj = new Date(year, month - 1, day);
 
       const debitData: any = {
+        ...(editingDebit ? editingDebit : {}),
         idProfissional: newDebitProfId,
         nomeProfissional: profSelected.nome,
         data: dateObj,
@@ -328,9 +421,16 @@ export const ModalInserirDebito: React.FC<ModalInserirDebitoProps> = ({
         status: editingDebit?.status || 'pendente'
       };
 
-      if (idPaciente) {
-        debitData.idPaciente = idPaciente;
-        debitData.nomePaciente = nomePaciente;
+      if (idPaciente || nomePaciente) {
+        if (idPaciente) {
+          debitData.idPaciente = idPaciente;
+        }
+        if (nomePaciente) {
+          debitData.nomePaciente = nomePaciente;
+        }
+      } else if (editingDebit) {
+        debitData.idPaciente = '';
+        debitData.nomePaciente = '';
       }
 
       if (editingDebitId) {
@@ -372,11 +472,7 @@ export const ModalInserirDebito: React.FC<ModalInserirDebitoProps> = ({
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">Profissional *</label>
             <SearchableSelect
-              options={activeProfissionais.map(p => ({
-                id: p.id,
-                label: p.nome,
-                sublabel: p.especialidade || p.profissao || undefined
-              }))}
+              options={profissionalOptions}
               value={newDebitProfId}
               onChange={(val) => setNewDebitProfId(val)}
             />
@@ -385,10 +481,7 @@ export const ModalInserirDebito: React.FC<ModalInserirDebitoProps> = ({
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">Paciente (Opcional)</label>
             <SearchableSelect
-              options={activePacientes.map(p => ({
-                id: p.id,
-                label: p.nome
-              }))}
+              options={pacienteOptions}
               value={newDebitPacienteId}
               onChange={(val) => setNewDebitPacienteId(val)}
               emptyOptionLabel="Nenhum paciente selecionado"
