@@ -2333,3 +2333,488 @@ exports.reconciliarBoletosInter = onRequest({
     return res.status(500).json({ status: "erro", mensagem: err.message });
   }
 });
+
+// ============================================================================
+// API REST DE EDIÇÃO PARCIAL DE PACIENTES (Endereço e Plano de Atendimento)
+// Rotas suportadas sob /pacientesApi:
+//   PATCH  /pacientes/:id/endereco
+//   PATCH  /pacientes/:id/plano-escala
+//   POST   /pacientes/:id/plantoes-adicionais
+//   DELETE /pacientes/:id/plantoes-adicionais/:modoId
+// ============================================================================
+function parseNumeroSeguroApi(val, fallback = 0) {
+  if (val === undefined || val === null || val === "") return fallback;
+  if (typeof val === "number") return Number.isFinite(val) ? val : fallback;
+  const limpo = String(val)
+    .replace(/R\$/gi, "")
+    .replace(/\s+/g, "")
+    .replace(/\.(?=\d{3}(?:\D|$))/g, "")
+    .replace(",", ".");
+  const num = Number(limpo);
+  return Number.isFinite(num) ? num : fallback;
+}
+
+function normalizarTiposPlantaoPaciente(p) {
+  const plano = (p && p.planoAtendimento) || {};
+  const raw = Array.isArray(plano.tiposPlantao) ? plano.tiposPlantao : [];
+  if (raw.length > 0) {
+    const lista = raw.map((t, idx) => {
+      const vt = parseNumeroSeguroApi(t.valorTransporte ?? t.transporte ?? t.ajudaCusto, 0);
+      const va = parseNumeroSeguroApi(t.valorAlimentacao ?? t.alimentacao, 0);
+      const vp = parseNumeroSeguroApi(t.valorPlantao ?? t.valorProfissional, 0);
+      const ta = parseNumeroSeguroApi(t.taxaAdm ?? t.taxaAdministrativa ?? t.txAdm, 0);
+      return {
+        ...t,
+        id: String(t.id || `tp-${idx + 1}`),
+        tipoEscala: String(t.tipoEscala || t.tipo || plano.tipoEscala || "Plantão 24h").trim(),
+        horaInicio: String(t.horaInicio || plano.horaInicioPadrao || "07:00").trim(),
+        valorPlantao: vp,
+        valorTransporte: vt,
+        valorAlimentacao: va,
+        ajudaCusto: vt + va,
+        taxaAdm: ta,
+        isPrincipal: Boolean(t.isPrincipal)
+      };
+    });
+    if (!lista.some(t => t.isPrincipal)) {
+      lista[0].isPrincipal = true;
+    }
+    return lista;
+  }
+
+  const vt = parseNumeroSeguroApi(plano.valorTransporte ?? plano.ajudaCusto, 0);
+  const va = parseNumeroSeguroApi(plano.valorAlimentacao, 0);
+  const vp = parseNumeroSeguroApi(plano.valorSugeridoPlantao ?? p.valorPlantao, 0);
+  const ta = parseNumeroSeguroApi(plano.taxaAdm ?? p.taxaAdm, 0);
+  return [{
+    id: "tp-principal",
+    tipoEscala: String(plano.tipoEscala || p.tipoEscalaPrincipal || "Plantão 24h").trim(),
+    horaInicio: String(plano.horaInicioPadrao || p.horarioInicio || "07:00").trim(),
+    valorPlantao: vp,
+    valorTransporte: vt,
+    valorAlimentacao: va,
+    ajudaCusto: vt + va,
+    taxaAdm: ta,
+    isPrincipal: true
+  }];
+}
+
+function sincronizarPlanoComPrincipal(planoAtual, tiposAtualizados) {
+  const lista = tiposAtualizados.map(t => ({ ...t }));
+  if (lista.length > 0 && !lista.some(t => t.isPrincipal)) {
+    lista[0].isPrincipal = true;
+  }
+  const principal = lista.find(t => t.isPrincipal) || lista[0];
+  const vt = parseNumeroSeguroApi(principal ? principal.valorTransporte : planoAtual.valorTransporte, 0);
+  const va = parseNumeroSeguroApi(principal ? principal.valorAlimentacao : planoAtual.valorAlimentacao, 0);
+  const vp = parseNumeroSeguroApi(principal ? principal.valorPlantao : planoAtual.valorSugeridoPlantao, 0);
+  const ta = parseNumeroSeguroApi(principal ? principal.taxaAdm : planoAtual.taxaAdm, 0);
+
+  return {
+    ...(planoAtual || {}),
+    tipoEscala: principal ? principal.tipoEscala : (planoAtual.tipoEscala || "Plantão 24h"),
+    horaInicioPadrao: principal ? principal.horaInicio : (planoAtual.horaInicioPadrao || "07:00"),
+    valorSugeridoPlantao: vp,
+    valorTransporte: vt,
+    valorAlimentacao: va,
+    ajudaCusto: vt + va,
+    taxaAdm: ta,
+    tiposPlantao: lista
+  };
+}
+
+exports.pacientesApi = functions.region("southamerica-east1").https.onRequest(async (req, res) => {
+  if (!auth(req, res)) return;
+
+  const metodo = String(req.method || "").toUpperCase();
+  const rawPath = String(req.path || "").replace(/\/+$/, "");
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const actor = String(body.auditUserId || body.confirmadoPor || "Teco Agent (API)").trim();
+  const origem = String(body.origem || "teco-bot").trim();
+
+  const matchEndereco = rawPath.match(/\/pacientes\/([^/]+)\/endereco$/);
+  const matchPlanoEscala = rawPath.match(/\/pacientes\/([^/]+)\/plano-escala$/);
+  const matchPlantaoPost = rawPath.match(/\/pacientes\/([^/]+)\/plantoes-adicionais$/);
+  const matchPlantaoDel = rawPath.match(/\/pacientes\/([^/]+)\/plantoes-adicionais\/([^/]+)$/);
+
+  try {
+    // 1) PATCH /pacientes/:id/endereco
+    if (metodo === "PATCH" && matchEndereco) {
+      const pacienteId = decodeURIComponent(matchEndereco[1]).trim();
+      const docRef = db.collection("pacientes").doc(pacienteId);
+      const snap = await docRef.get();
+      if (!snap.exists) {
+        return res.status(404).json({ status: "erro", mensagem: "Paciente não encontrado." });
+      }
+
+      const p = snap.data();
+      if (body.expectedUpdatedAt && String(p.updatedAt || "") !== String(body.expectedUpdatedAt)) {
+        return res.status(409).json({
+          status: "conflito",
+          mensagem: "O prontuário deste paciente foi alterado no sistema após a geração da prévia. Gere uma nova prévia antes de confirmar."
+        });
+      }
+
+      const endAntes = Object.assign({}, p.endereco || {});
+      const endDepois = Object.assign({}, endAntes);
+      const alteracoes = [];
+
+      const mapaEndereco = [
+        { fontes: ["cep"], chaveDb: "cep", label: "CEP" },
+        { fontes: ["logradouro", "rua"], chaveDb: "rua", label: "Logradouro" },
+        { fontes: ["numero"], chaveDb: "numero", label: "Número" },
+        { fontes: ["complemento"], chaveDb: "complemento", label: "Complemento" },
+        { fontes: ["bairro"], chaveDb: "bairro", label: "Bairro" },
+        { fontes: ["cidade"], chaveDb: "cidade", label: "Cidade" },
+        { fontes: ["uf", "estado"], chaveDb: "estado", label: "UF", upper: true }
+      ];
+
+      for (const cfg of mapaEndereco) {
+        let valorRecebido;
+        for (const f of cfg.fontes) {
+          if (body[f] !== undefined && body[f] !== null) {
+            valorRecebido = body[f];
+            break;
+          }
+        }
+        if (valorRecebido === undefined) continue;
+        const valNovo = cfg.upper ? String(valorRecebido).trim().toUpperCase() : String(valorRecebido).trim();
+        const valAntigo = String(endAntes[cfg.chaveDb] || (cfg.chaveDb === "rua" ? endAntes.logradouro : cfg.chaveDb === "estado" ? endAntes.uf : "") || "").trim();
+        if (valAntigo !== valNovo) {
+          alteracoes.push(`${cfg.label}: "${valAntigo || "vazio"}" → "${valNovo || "vazio"}"`);
+          endDepois[cfg.chaveDb] = valNovo;
+          if (cfg.chaveDb === "rua") endDepois.logradouro = valNovo;
+          if (cfg.chaveDb === "estado") endDepois.uf = valNovo;
+        }
+      }
+
+      const rawLogistica = body.logistica_chegada !== undefined ? body.logistica_chegada : body.logisticaChegada;
+      if (rawLogistica !== undefined && rawLogistica !== null) {
+        const modoChegada = String(body.modo_chegada || body.modoChegada || "substituir").toLowerCase().trim();
+        const atualLog = String(endAntes.logisticaChegada || p.logisticaChegada || "").trim();
+        const novoTrecho = String(rawLogistica).trim();
+        const finalLog = modoChegada === "acrescentar" && atualLog ? `${atualLog}\n${novoTrecho}` : novoTrecho;
+        if (atualLog !== finalLog) {
+          alteracoes.push(`Logística de Chegada: "${atualLog || "vazio"}" → "${finalLog || "vazio"}"`);
+          endDepois.logisticaChegada = finalLog;
+        }
+      }
+
+      if (alteracoes.length === 0) {
+        return res.json({ status: "sucesso", mensagem: "Nenhuma alteração necessária.", alteracoes: [], pacienteId });
+      }
+
+      const nowIso = new Date().toISOString();
+      const logId = `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const updateDocPayload = {
+        endereco: endDepois,
+        updatedAt: nowIso
+      };
+      if (endDepois.bairro !== undefined && String(endDepois.bairro).trim() !== "") {
+        updateDocPayload.bairro = String(endDepois.bairro).trim();
+      }
+
+      const batch = db.batch();
+      batch.update(docRef, updateDocPayload);
+      batch.set(db.collection("LogsAuditoria").doc(logId), {
+        id: logId,
+        timestamp: nowIso,
+        userId: actor,
+        action: "UPDATE",
+        collection: "pacientes",
+        documentId: pacienteId,
+        description: `[${origem}] Endereço atualizado (${p.nome || pacienteId}): ${alteracoes.join("; ")}`,
+        origem,
+        operacao: "PATCH_ENDERECO",
+        antes: { endereco: endAntes, bairro: p.bairro || "" },
+        depois: { endereco: endDepois, bairro: updateDocPayload.bairro || p.bairro || "" }
+      });
+      await batch.commit();
+
+      return res.json({
+        status: "sucesso",
+        pacienteId,
+        nomePaciente: p.nome || "",
+        alteracoes,
+        auditLogId: logId,
+        endereco: endDepois
+      });
+    }
+
+    // 2) PATCH /pacientes/:id/plano-escala
+    if (metodo === "PATCH" && matchPlanoEscala) {
+      const pacienteId = decodeURIComponent(matchPlanoEscala[1]).trim();
+      const docRef = db.collection("pacientes").doc(pacienteId);
+      const snap = await docRef.get();
+      if (!snap.exists) {
+        return res.status(404).json({ status: "erro", mensagem: "Paciente não encontrado." });
+      }
+
+      const p = snap.data();
+      if (body.expectedUpdatedAt && String(p.updatedAt || "") !== String(body.expectedUpdatedAt)) {
+        return res.status(409).json({
+          status: "conflito",
+          mensagem: "O prontuário deste paciente foi alterado no sistema após a geração da prévia. Gere uma nova prévia antes de confirmar."
+        });
+      }
+
+      const planoAntes = Object.assign({}, p.planoAtendimento || {});
+      const tiposAntes = normalizarTiposPlantaoPaciente(p);
+      const idxPrincipal = Math.max(0, tiposAntes.findIndex(t => t.isPrincipal));
+      const principalAntes = Object.assign({}, tiposAntes[idxPrincipal]);
+
+      const novoTipoEscala = (body.tipo_escala ?? body.tipoEscala) !== undefined
+        ? String(body.tipo_escala ?? body.tipoEscala).trim()
+        : principalAntes.tipoEscala;
+      const novoHorario = (body.horario_inicio ?? body.horaInicioPadrao ?? body.horaInicio) !== undefined
+        ? String(body.horario_inicio ?? body.horaInicioPadrao ?? body.horaInicio).trim()
+        : principalAntes.horaInicio;
+      const novoValorPlantao = (body.valor_plantao ?? body.valorSugeridoPlantao ?? body.valorPlantao) !== undefined
+        ? parseNumeroSeguroApi(body.valor_plantao ?? body.valorSugeridoPlantao ?? body.valorPlantao, principalAntes.valorPlantao)
+        : principalAntes.valorPlantao;
+      const novoValorTransporte = (body.valor_transporte ?? body.valorTransporte) !== undefined
+        ? parseNumeroSeguroApi(body.valor_transporte ?? body.valorTransporte, principalAntes.valorTransporte)
+        : principalAntes.valorTransporte;
+      const novoValorAlimentacao = (body.valor_alimentacao ?? body.valorAlimentacao) !== undefined
+        ? parseNumeroSeguroApi(body.valor_alimentacao ?? body.valorAlimentacao, principalAntes.valorAlimentacao)
+        : principalAntes.valorAlimentacao;
+      const novaTaxaAdm = (body.taxa_adm ?? body.taxaAdm) !== undefined
+        ? parseNumeroSeguroApi(body.taxa_adm ?? body.taxaAdm, principalAntes.taxaAdm)
+        : principalAntes.taxaAdm;
+      const novaAjudaCusto = novoValorTransporte + novoValorAlimentacao;
+
+      if (novoValorPlantao < 0 || novoValorTransporte < 0 || novoValorAlimentacao < 0 || novaTaxaAdm < 0) {
+        return res.status(400).json({ status: "erro", mensagem: "Valores financeiros não podem ser negativos." });
+      }
+
+      const alteracoes = [];
+      if (principalAntes.tipoEscala !== novoTipoEscala) alteracoes.push(`Tipo de Escala: "${principalAntes.tipoEscala}" → "${novoTipoEscala}"`);
+      if (principalAntes.horaInicio !== novoHorario) alteracoes.push(`Horário Início: "${principalAntes.horaInicio}" → "${novoHorario}"`);
+      if (principalAntes.valorPlantao !== novoValorPlantao) alteracoes.push(`Valor Plantão: ${formatarMoeda(principalAntes.valorPlantao)} → ${formatarMoeda(novoValorPlantao)}`);
+      if (principalAntes.valorTransporte !== novoValorTransporte) alteracoes.push(`Transporte: ${formatarMoeda(principalAntes.valorTransporte)} → ${formatarMoeda(novoValorTransporte)}`);
+      if (principalAntes.valorAlimentacao !== novoValorAlimentacao) alteracoes.push(`Alimentação: ${formatarMoeda(principalAntes.valorAlimentacao)} → ${formatarMoeda(novoValorAlimentacao)}`);
+      if (principalAntes.ajudaCusto !== novaAjudaCusto) alteracoes.push(`Ajuda de Custo: ${formatarMoeda(principalAntes.ajudaCusto)} → ${formatarMoeda(novaAjudaCusto)}`);
+      if (principalAntes.taxaAdm !== novaTaxaAdm) alteracoes.push(`Taxa Adm: ${formatarMoeda(principalAntes.taxaAdm)} → ${formatarMoeda(novaTaxaAdm)}`);
+
+      if (alteracoes.length === 0) {
+        return res.json({ status: "sucesso", mensagem: "Nenhuma alteração necessária.", alteracoes: [], pacienteId });
+      }
+
+      const tiposDepois = tiposAntes.map((t, i) => {
+        if (i !== idxPrincipal) return { ...t, isPrincipal: false };
+        return {
+          ...t,
+          tipoEscala: novoTipoEscala,
+          horaInicio: novoHorario,
+          valorPlantao: novoValorPlantao,
+          valorTransporte: novoValorTransporte,
+          valorAlimentacao: novoValorAlimentacao,
+          ajudaCusto: novaAjudaCusto,
+          taxaAdm: novaTaxaAdm,
+          isPrincipal: true
+        };
+      });
+
+      const planoDepois = sincronizarPlanoComPrincipal(planoAntes, tiposDepois);
+      const nowIso = new Date().toISOString();
+      const logId = `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+      const batch = db.batch();
+      batch.update(docRef, {
+        planoAtendimento: planoDepois,
+        updatedAt: nowIso
+      });
+      batch.set(db.collection("LogsAuditoria").doc(logId), {
+        id: logId,
+        timestamp: nowIso,
+        userId: actor,
+        action: "UPDATE",
+        collection: "pacientes",
+        documentId: pacienteId,
+        description: `[${origem}] Plano de Atendimento (Escala Principal) atualizado (${p.nome || pacienteId}): ${alteracoes.join("; ")}`,
+        origem,
+        operacao: "PATCH_PLANO_ESCALA",
+        antes: { principal: principalAntes },
+        depois: { principal: tiposDepois[idxPrincipal] }
+      });
+      await batch.commit();
+
+      return res.json({
+        status: "sucesso",
+        pacienteId,
+        nomePaciente: p.nome || "",
+        alteracoes,
+        auditLogId: logId,
+        planoAtendimento: planoDepois
+      });
+    }
+
+    // 3) POST /pacientes/:id/plantoes-adicionais
+    if (metodo === "POST" && matchPlantaoPost) {
+      const pacienteId = decodeURIComponent(matchPlantaoPost[1]).trim();
+      const docRef = db.collection("pacientes").doc(pacienteId);
+      const snap = await docRef.get();
+      if (!snap.exists) {
+        return res.status(404).json({ status: "erro", mensagem: "Paciente não encontrado." });
+      }
+
+      const p = snap.data();
+      if (body.expectedUpdatedAt && String(p.updatedAt || "") !== String(body.expectedUpdatedAt)) {
+        return res.status(409).json({
+          status: "conflito",
+          mensagem: "O prontuário deste paciente foi alterado no sistema após a geração da prévia. Gere uma nova prévia antes de confirmar."
+        });
+      }
+
+      const tipoEscala = String(body.tipo_escala ?? body.tipoEscala ?? "").trim();
+      const horaInicio = String(body.horario_inicio ?? body.horaInicio ?? "07:00").trim();
+      const valorPlantao = parseNumeroSeguroApi(body.valor_plantao ?? body.valorPlantao, NaN);
+      const valorTransporte = parseNumeroSeguroApi(body.valor_transporte ?? body.valorTransporte, 0);
+      const valorAlimentacao = parseNumeroSeguroApi(body.valor_alimentacao ?? body.valorAlimentacao, 0);
+      const taxaAdm = parseNumeroSeguroApi(body.taxa_adm ?? body.taxaAdm, 0);
+      const isPrincipal = Boolean(body.principal ?? body.isPrincipal ?? false);
+
+      if (!tipoEscala) {
+        return res.status(400).json({ status: "erro", mensagem: "tipo_escala é obrigatório." });
+      }
+      if (!Number.isFinite(valorPlantao) || valorPlantao < 0 || valorTransporte < 0 || valorAlimentacao < 0 || taxaAdm < 0) {
+        return res.status(400).json({ status: "erro", mensagem: "Valores financeiros inválidos." });
+      }
+
+      const planoAntes = Object.assign({}, p.planoAtendimento || {});
+      const tiposAntes = normalizarTiposPlantaoPaciente(p);
+      const novoModoId = `tp-${Date.now()}`;
+      const ajudaCusto = valorTransporte + valorAlimentacao;
+
+      const novoItem = {
+        id: novoModoId,
+        tipoEscala,
+        horaInicio,
+        valorPlantao,
+        valorTransporte,
+        valorAlimentacao,
+        ajudaCusto,
+        taxaAdm,
+        isPrincipal
+      };
+
+      const tiposDepois = isPrincipal
+        ? [...tiposAntes.map(t => ({ ...t, isPrincipal: false })), novoItem]
+        : [...tiposAntes, novoItem];
+
+      const planoDepois = sincronizarPlanoComPrincipal(planoAntes, tiposDepois);
+      const nowIso = new Date().toISOString();
+      const logId = `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+      const batch = db.batch();
+      batch.update(docRef, {
+        planoAtendimento: planoDepois,
+        updatedAt: nowIso
+      });
+      batch.set(db.collection("LogsAuditoria").doc(logId), {
+        id: logId,
+        timestamp: nowIso,
+        userId: actor,
+        action: "UPDATE",
+        collection: "pacientes",
+        documentId: pacienteId,
+        description: `[${origem}] Plantão adicional inserido (${p.nome || pacienteId}): ${tipoEscala} (${horaInicio}) | Plantão ${formatarMoeda(valorPlantao)} | Transporte ${formatarMoeda(valorTransporte)} | Alimentação ${formatarMoeda(valorAlimentacao)} | Taxa Adm ${formatarMoeda(taxaAdm)} | Principal: ${isPrincipal ? "Sim" : "Não"}`,
+        origem,
+        operacao: "POST_PLANTAO_ADICIONAL",
+        antes: { totalPlantoes: tiposAntes.length },
+        depois: { novoPlantao: novoItem, totalPlantoes: tiposDepois.length }
+      });
+      await batch.commit();
+
+      return res.status(201).json({
+        status: "sucesso",
+        pacienteId,
+        nomePaciente: p.nome || "",
+        modoId: novoModoId,
+        plantaoAdicionado: novoItem,
+        auditLogId: logId,
+        planoAtendimento: planoDepois
+      });
+    }
+
+    // 4) DELETE /pacientes/:id/plantoes-adicionais/:modoId
+    if (metodo === "DELETE" && matchPlantaoDel) {
+      const pacienteId = decodeURIComponent(matchPlantaoDel[1]).trim();
+      const modoId = decodeURIComponent(matchPlantaoDel[2]).trim();
+      const docRef = db.collection("pacientes").doc(pacienteId);
+      const snap = await docRef.get();
+      if (!snap.exists) {
+        return res.status(404).json({ status: "erro", mensagem: "Paciente não encontrado." });
+      }
+
+      const p = snap.data();
+      if (body.expectedUpdatedAt && String(p.updatedAt || "") !== String(body.expectedUpdatedAt)) {
+        return res.status(409).json({
+          status: "conflito",
+          mensagem: "O prontuário deste paciente foi alterado no sistema após a geração da prévia. Gere uma nova prévia antes de confirmar."
+        });
+      }
+
+      const planoAntes = Object.assign({}, p.planoAtendimento || {});
+      const tiposAntes = normalizarTiposPlantaoPaciente(p);
+      const idxRemover = tiposAntes.findIndex(t => String(t.id) === modoId);
+      if (idxRemover === -1) {
+        return res.status(404).json({ status: "erro", mensagem: `Modalidade de plantão "${modoId}" não encontrada.` });
+      }
+      if (tiposAntes.length <= 1) {
+        return res.status(400).json({
+          status: "erro",
+          mensagem: "Bloqueado: não é possível excluir o único plantão configurado no Plano de Atendimento."
+        });
+      }
+
+      const removido = tiposAntes[idxRemover];
+      const tiposDepois = tiposAntes.filter((_, i) => i !== idxRemover).map(t => ({ ...t }));
+      if (removido.isPrincipal && tiposDepois.length > 0) {
+        tiposDepois[0].isPrincipal = true;
+      }
+
+      const planoDepois = sincronizarPlanoComPrincipal(planoAntes, tiposDepois);
+      const nowIso = new Date().toISOString();
+      const logId = `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+      const batch = db.batch();
+      batch.update(docRef, {
+        planoAtendimento: planoDepois,
+        updatedAt: nowIso
+      });
+      batch.set(db.collection("LogsAuditoria").doc(logId), {
+        id: logId,
+        timestamp: nowIso,
+        userId: actor,
+        action: "UPDATE",
+        collection: "pacientes",
+        documentId: pacienteId,
+        description: `[${origem}] Plantão adicional removido (${p.nome || pacienteId}): ${removido.tipoEscala} (${removido.horaInicio}) [${removido.id}]${removido.isPrincipal ? ` | Novo principal: ${tiposDepois[0].tipoEscala} [${tiposDepois[0].id}]` : ""}`,
+        origem,
+        operacao: "DELETE_PLANTAO_ADICIONAL",
+        antes: { plantaoRemovido: removido, totalPlantoes: tiposAntes.length },
+        depois: { novoPrincipalId: (tiposDepois.find(t => t.isPrincipal) || tiposDepois[0]).id, totalPlantoes: tiposDepois.length }
+      });
+      await batch.commit();
+
+      return res.json({
+        status: "sucesso",
+        pacienteId,
+        nomePaciente: p.nome || "",
+        modoIdRemovido: modoId,
+        plantaoRemovido: removido,
+        auditLogId: logId,
+        planoAtendimento: planoDepois
+      });
+    }
+
+    return res.status(404).json({
+      status: "erro",
+      mensagem: `Rota não encontrada: ${metodo} ${rawPath}`
+    });
+  } catch (err) {
+    console.error("[pacientesApi] Erro:", err);
+    return res.status(500).json({ status: "erro", mensagem: err.message });
+  }
+});
