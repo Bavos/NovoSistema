@@ -313,12 +313,57 @@ exports.dadosPaciente = functions.region("southamerica-east1").https.onRequest(a
       .sort((a, b) => b._time - a._time)
       .map(({ _time, ...resto }) => resto);
 
+    const calcularIdadePaciente = (dn) => {
+      if (!dn) return "---";
+      const s = String(dn).trim();
+      let dt = null;
+      if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
+        const [y, m, d] = s.slice(0, 10).split("-").map(Number);
+        dt = new Date(y, m - 1, d);
+      } else if (/^\d{2}\/\d{2}\/\d{4}$/.test(s)) {
+        const [d, m, y] = s.split("/").map(Number);
+        dt = new Date(y, m - 1, d);
+      }
+      if (!dt || isNaN(dt.getTime())) return "---";
+      const hoje = new Date();
+      let age = hoje.getFullYear() - dt.getFullYear();
+      const dm = hoje.getMonth() - dt.getMonth();
+      if (dm < 0 || (dm === 0 && hoje.getDate() < dt.getDate())) age--;
+      return age >= 0 ? `${age} anos` : "---";
+    };
+
+    const anexosResumo = Array.isArray(p.documentosAnexos)
+      ? p.documentosAnexos.map(a => ({
+          id: a.id || "",
+          tipo: a.tipo || "Outros",
+          nome: a.nome || a.nomeArquivo || "Anexo",
+          data: a.data || "",
+          temUrl: Boolean(a.url || a.arquivo)
+        }))
+      : [];
+
     return res.json({
       status: "sucesso",
       paciente: {
         id: doc.id,
+        codigoReferencia: p.codigoReferencia || "",
         nomeCompleto: p.nome || "Sem Nome",
+        cpf: p.cpf || "",
         dataNascimento: p.dataNascimento || p.nascimento || "Nao informada",
+        idadeCalculada: calcularIdadePaciente(p.dataNascimento || p.nascimento),
+        altura: p.altura || "",
+        peso: p.peso || "",
+        telefone: p.telefone || "",
+        email: p.email || "",
+        nomeResponsavel: p.nomeResponsavel || "",
+        telefoneResponsavel: p.telefoneResponsavel || "",
+        telefoneResponsavel2: p.telefoneResponsavel2 || "",
+        parentescoResponsavel: p.parentescoResponsavel || "",
+        responsaveisAdicionais: Array.isArray(p.responsaveisAdicionais) ? p.responsaveisAdicionais : [],
+        dadosPagamento: p.dadosPagamento || {},
+        mesesConcluidos: Array.isArray(p.mesesConcluidos) ? p.mesesConcluidos : [],
+        documentosAnexos: anexosResumo,
+        status: p.status || "Ativo",
         endereco: {
           logradouro: end.rua || end.logradouro || "",
           numero: end.numero || "",
@@ -2423,6 +2468,129 @@ function sincronizarPlanoComPrincipal(planoAtual, tiposAtualizados) {
   };
 }
 
+function validarCpfApi(cpfRaw) {
+  const digits = String(cpfRaw || "").replace(/\D/g, "");
+  if (digits.length !== 11 || /^(\d)\1{10}$/.test(digits)) return false;
+  let soma = 0;
+  for (let i = 0; i < 9; i++) soma += Number(digits[i]) * (10 - i);
+  let resto = (soma * 10) % 11;
+  if (resto === 10 || resto === 11) resto = 0;
+  if (resto !== Number(digits[9])) return false;
+  soma = 0;
+  for (let i = 0; i < 10; i++) soma += Number(digits[i]) * (11 - i);
+  resto = (soma * 10) % 11;
+  if (resto === 10 || resto === 11) resto = 0;
+  return resto === Number(digits[10]);
+}
+
+function normalizarDataYmdApi(val) {
+  if (!val) return "";
+  try {
+    if (typeof val === "string") {
+      const t = val.trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(t)) return t;
+      const br = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+      if (br) return `${br[3]}-${br[2].padStart(2, "0")}-${br[1].padStart(2, "0")}`;
+      if (/^\d{4}-\d{2}-\d{2}T/.test(t)) return t.slice(0, 10);
+      const d = new Date(t);
+      if (!isNaN(d.getTime())) {
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      }
+      return "";
+    }
+    let dt = null;
+    if (typeof val.toDate === "function") dt = val.toDate();
+    else if (val instanceof Date) dt = val;
+    else if (typeof val.seconds === "number") dt = new Date(val.seconds * 1000);
+    if (dt && !isNaN(dt.getTime())) {
+      return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+    }
+  } catch (e) {}
+  return "";
+}
+
+function calcularIdadeApi(dn) {
+  const ymd = normalizarDataYmdApi(dn);
+  if (!ymd) return "---";
+  const [y, m, d] = ymd.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  if (isNaN(dt.getTime())) return "---";
+  const hoje = new Date();
+  let age = hoje.getFullYear() - dt.getFullYear();
+  const dm = hoje.getMonth() - dt.getMonth();
+  if (dm < 0 || (dm === 0 && hoje.getDate() < dt.getDate())) age--;
+  return age >= 0 ? `${age} anos` : "---";
+}
+
+function extrairDuracaoHorasApi(tipoEscalaStr) {
+  const s = String(tipoEscalaStr || "");
+  const m = s.match(/(\d+)\s*h/i);
+  if (m) return parseInt(m[1], 10);
+  if (s.includes("24")) return 24;
+  if (s.includes("6")) return 6;
+  return 12;
+}
+
+function calcularHoraTerminoApi(horaInicio, duracaoHoras) {
+  try {
+    const [h, m] = String(horaInicio || "07:00").split(":").map(Number);
+    const endH = ((Number.isFinite(h) ? h : 7) + (Number.isFinite(duracaoHoras) ? duracaoHoras : 12)) % 24;
+    return `${String(endH).padStart(2, "0")}:${String(Number.isFinite(m) ? m : 0).padStart(2, "0")}`;
+  } catch (e) {
+    return "19:00";
+  }
+}
+
+function multiplicadorTipoDiaApi(tipoDia) {
+  if (tipoDia === "Feriado 20%") return 1.2;
+  if (tipoDia === "Feriado 50%") return 1.5;
+  return 1.0;
+}
+
+function extrairMetaConfirmacaoApi(body, nowIso) {
+  return {
+    confirmadoPorHumano: body.confirmadoPorHumano !== undefined ? Boolean(body.confirmadoPorHumano) : true,
+    comandoConfirmacao: String(body.comandoConfirmacao || "Ok").trim(),
+    previaExibidaEm: body.previaExibidaEm || null,
+    confirmadoEm: body.confirmadoEm || nowIso
+  };
+}
+
+function mesEstaConcluidoApi(pacienteObj, dataYmd) {
+  const meses = Array.isArray(pacienteObj && pacienteObj.mesesConcluidos) ? pacienteObj.mesesConcluidos : [];
+  if (!dataYmd || meses.length === 0) return false;
+  const partes = String(dataYmd).split("-");
+  if (partes.length < 2) return false;
+  const yr = partes[0];
+  const mo = partes[1].padStart(2, "0");
+  return meses.includes(`${mo}/${yr}`) || meses.includes(`${mo}-${yr}`) || meses.includes(`${yr}-${mo}`);
+}
+
+async function verificarDuplicidadeCpfApi(cpfDigits, pacienteIdIgnorar) {
+  const cpfFmt = formatarCPF(cpfDigits);
+  const opcoes = new Set([cpfDigits, cpfFmt]);
+  const [snapPac, snapProf] = await Promise.all([
+    db.collection("pacientes").get(),
+    db.collection("profissionais").get()
+  ]);
+  for (const d of snapPac.docs) {
+    if (d.id === pacienteIdIgnorar) continue;
+    const raw = String((d.data() || {}).cpf || "").trim();
+    const clean = raw.replace(/\D/g, "");
+    if (clean && (opcoes.has(raw) || opcoes.has(clean))) {
+      return { duplicado: true, colecao: "pacientes", id: d.id, nome: (d.data() || {}).nome || d.id };
+    }
+  }
+  for (const d of snapProf.docs) {
+    const raw = String((d.data() || {}).cpf || "").trim();
+    const clean = raw.replace(/\D/g, "");
+    if (clean && (opcoes.has(raw) || opcoes.has(clean))) {
+      return { duplicado: true, colecao: "profissionais", id: d.id, nome: (d.data() || {}).nome || d.id };
+    }
+  }
+  return { duplicado: false };
+}
+
 exports.pacientesApi = functions.region("southamerica-east1").https.onRequest(async (req, res) => {
   if (!auth(req, res)) return;
 
@@ -2436,6 +2604,13 @@ exports.pacientesApi = functions.region("southamerica-east1").https.onRequest(as
   const matchPlanoEscala = rawPath.match(/\/pacientes\/([^/]+)\/plano-escala$/);
   const matchPlantaoPost = rawPath.match(/\/pacientes\/([^/]+)\/plantoes-adicionais$/);
   const matchPlantaoDel = rawPath.match(/\/pacientes\/([^/]+)\/plantoes-adicionais\/([^/]+)$/);
+  const matchGeralContato = rawPath.match(/\/pacientes\/([^/]+)\/geral-contato$/);
+  const matchAgendamentos = rawPath.match(/\/pacientes\/([^/]+)\/agendamentos$/);
+  const matchAgendamentosConcluir = rawPath.match(/\/pacientes\/([^/]+)\/agendamentos\/concluir$/);
+  const matchAgendamentosReabrir = rawPath.match(/\/pacientes\/([^/]+)\/agendamentos\/reabrir$/);
+  const matchAgendamentoCancelar = rawPath.match(/\/pacientes\/([^/]+)\/agendamentos\/([^/]+)\/cancelar$/);
+  const matchAgendamentoPagarCuringa = rawPath.match(/\/pacientes\/([^/]+)\/agendamentos\/([^/]+)\/pagar-curinga$/);
+  const matchAgendamentoId = rawPath.match(/\/pacientes\/([^/]+)\/agendamentos\/([^/]+)$/);
 
   try {
     // 1) PATCH /pacientes/:id/endereco
@@ -2526,6 +2701,7 @@ exports.pacientesApi = functions.region("southamerica-east1").https.onRequest(as
         description: `[${origem}] Endereço atualizado (${p.nome || pacienteId}): ${alteracoes.join("; ")}`,
         origem,
         operacao: "PATCH_ENDERECO",
+        ...extrairMetaConfirmacaoApi(body, nowIso),
         antes: { endereco: endAntes, bairro: p.bairro || "" },
         depois: { endereco: endDepois, bairro: updateDocPayload.bairro || p.bairro || "" }
       });
@@ -2634,6 +2810,7 @@ exports.pacientesApi = functions.region("southamerica-east1").https.onRequest(as
         description: `[${origem}] Plano de Atendimento (Escala Principal) atualizado (${p.nome || pacienteId}): ${alteracoes.join("; ")}`,
         origem,
         operacao: "PATCH_PLANO_ESCALA",
+        ...extrairMetaConfirmacaoApi(body, nowIso),
         antes: { principal: principalAntes },
         depois: { principal: tiposDepois[idxPrincipal] }
       });
@@ -2721,6 +2898,7 @@ exports.pacientesApi = functions.region("southamerica-east1").https.onRequest(as
         description: `[${origem}] Plantão adicional inserido (${p.nome || pacienteId}): ${tipoEscala} (${horaInicio}) | Plantão ${formatarMoeda(valorPlantao)} | Transporte ${formatarMoeda(valorTransporte)} | Alimentação ${formatarMoeda(valorAlimentacao)} | Taxa Adm ${formatarMoeda(taxaAdm)} | Principal: ${isPrincipal ? "Sim" : "Não"}`,
         origem,
         operacao: "POST_PLANTAO_ADICIONAL",
+        ...extrairMetaConfirmacaoApi(body, nowIso),
         antes: { totalPlantoes: tiposAntes.length },
         depois: { novoPlantao: novoItem, totalPlantoes: tiposDepois.length }
       });
@@ -2793,6 +2971,7 @@ exports.pacientesApi = functions.region("southamerica-east1").https.onRequest(as
         description: `[${origem}] Plantão adicional removido (${p.nome || pacienteId}): ${removido.tipoEscala} (${removido.horaInicio}) [${removido.id}]${removido.isPrincipal ? ` | Novo principal: ${tiposDepois[0].tipoEscala} [${tiposDepois[0].id}]` : ""}`,
         origem,
         operacao: "DELETE_PLANTAO_ADICIONAL",
+        ...extrairMetaConfirmacaoApi(body, nowIso),
         antes: { plantaoRemovido: removido, totalPlantoes: tiposAntes.length },
         depois: { novoPrincipalId: (tiposDepois.find(t => t.isPrincipal) || tiposDepois[0]).id, totalPlantoes: tiposDepois.length }
       });
@@ -2807,6 +2986,939 @@ exports.pacientesApi = functions.region("southamerica-east1").https.onRequest(as
         auditLogId: logId,
         planoAtendimento: planoDepois
       });
+    }
+
+    // 5) GET /pacientes/:id/geral-contato
+    if (metodo === "GET" && matchGeralContato) {
+      const pacienteId = decodeURIComponent(matchGeralContato[1]).trim();
+      const snap = await db.collection("pacientes").doc(pacienteId).get();
+      if (!snap.exists) {
+        return res.status(404).json({ status: "erro", mensagem: "Paciente não encontrado." });
+      }
+      const p = snap.data() || {};
+      const dp = p.dadosPagamento || {};
+      const anexos = Array.isArray(p.documentosAnexos)
+        ? p.documentosAnexos.map(a => ({
+            id: a.id || "",
+            tipo: a.tipo || "Outros",
+            nome: a.nome || a.nomeArquivo || "Anexo",
+            data: a.data || ""
+          }))
+        : [];
+      return res.json({
+        status: "sucesso",
+        pacienteId,
+        updatedAt: p.updatedAt || "",
+        geralContato: {
+          nome: p.nome || "",
+          codigoReferencia: p.codigoReferencia || "",
+          cpf: p.cpf || "",
+          dataNascimento: p.dataNascimento || "",
+          idadeCalculada: calcularIdadeApi(p.dataNascimento),
+          altura: p.altura || "",
+          peso: p.peso || "",
+          telefone: p.telefone || "",
+          email: p.email || "",
+          nomeResponsavel: p.nomeResponsavel || "",
+          telefoneResponsavel: p.telefoneResponsavel || "",
+          telefoneResponsavel2: p.telefoneResponsavel2 || "",
+          parentescoResponsavel: p.parentescoResponsavel || "",
+          responsaveisAdicionais: Array.isArray(p.responsaveisAdicionais) ? p.responsaveisAdicionais : [],
+          dadosPagamento: {
+            responsavelPagamento: dp.responsavelPagamento || "O próprio Paciente",
+            nomePagador: dp.nomePagador || "",
+            cpfPagador: dp.cpfPagador || "",
+            opcaoEnvio: dp.opcaoEnvio || "WhatsApp",
+            whatsappFaturamento: dp.whatsappFaturamento || "",
+            emailFaturamento: dp.emailFaturamento || "",
+            dataReajuste: dp.dataReajuste || ""
+          },
+          documentosAnexos: anexos
+        }
+      });
+    }
+
+    // 6) PATCH /pacientes/:id/geral-contato
+    if (metodo === "PATCH" && matchGeralContato) {
+      const pacienteId = decodeURIComponent(matchGeralContato[1]).trim();
+      const docRef = db.collection("pacientes").doc(pacienteId);
+      const snap = await docRef.get();
+      if (!snap.exists) {
+        return res.status(404).json({ status: "erro", mensagem: "Paciente não encontrado." });
+      }
+      const p = snap.data() || {};
+      if (body.expectedUpdatedAt && String(p.updatedAt || "") !== String(body.expectedUpdatedAt)) {
+        return res.status(409).json({
+          status: "conflito",
+          mensagem: "O prontuário deste paciente foi alterado no sistema após a geração da prévia. Gere uma nova prévia antes de confirmar."
+        });
+      }
+
+      const dpAntes = Object.assign({
+        responsavelPagamento: "O próprio Paciente",
+        nomePagador: "",
+        cpfPagador: "",
+        opcaoEnvio: "WhatsApp",
+        whatsappFaturamento: "",
+        emailFaturamento: "",
+        dataReajuste: ""
+      }, p.dadosPagamento || {});
+
+      const updateDocPayload = {};
+      const alteracoes = [];
+      const antesAudit = {};
+      const depoisAudit = {};
+
+      const camposTopo = [
+        { apiKeys: ["nome", "nomeCompleto"], dbKey: "nome", label: "Nome Completo" },
+        { apiKeys: ["codigo_referencia", "codigoReferencia"], dbKey: "codigoReferencia", label: "Código de Referência" },
+        { apiKeys: ["data_nascimento", "dataNascimento"], dbKey: "dataNascimento", label: "Data de Nascimento", isDate: true },
+        { apiKeys: ["altura"], dbKey: "altura", label: "Altura" },
+        { apiKeys: ["peso"], dbKey: "peso", label: "Peso" },
+        { apiKeys: ["telefone", "telefone_paciente", "telefonePaciente"], dbKey: "telefone", label: "Telefone do Paciente" },
+        { apiKeys: ["email"], dbKey: "email", label: "E-mail" },
+        { apiKeys: ["nome_responsavel", "nomeResponsavel", "representante_responsavel"], dbKey: "nomeResponsavel", label: "Representante Responsável" },
+        { apiKeys: ["telefone_responsavel", "telefoneResponsavel"], dbKey: "telefoneResponsavel", label: "Telefone do Responsável" },
+        { apiKeys: ["telefone_responsavel_2", "telefoneResponsavel2"], dbKey: "telefoneResponsavel2", label: "2º Telefone do Responsável" },
+        { apiKeys: ["parentesco_responsavel", "parentescoResponsavel", "parentesco"], dbKey: "parentescoResponsavel", label: "Parentesco" }
+      ];
+
+      for (const cfg of camposTopo) {
+        let valRec;
+        for (const k of cfg.apiKeys) {
+          if (body[k] !== undefined && body[k] !== null) {
+            valRec = body[k];
+            break;
+          }
+        }
+        if (valRec === undefined) continue;
+        let valNovo = String(valRec).trim();
+        if (cfg.isDate && valNovo) {
+          const ymd = normalizarDataYmdApi(valNovo);
+          if (!ymd) {
+            return res.status(400).json({ status: "erro", mensagem: "Data de nascimento inválida. Use DD/MM/AAAA ou YYYY-MM-DD." });
+          }
+          valNovo = ymd;
+        }
+        const valAtual = String(p[cfg.dbKey] || "").trim();
+        if (valAtual !== valNovo) {
+          updateDocPayload[cfg.dbKey] = valNovo;
+          antesAudit[cfg.dbKey] = valAtual;
+          depoisAudit[cfg.dbKey] = valNovo;
+          alteracoes.push(`${cfg.label}: "${valAtual || "vazio"}" → "${valNovo || "vazio"}"`);
+        }
+      }
+
+      if (body.cpf !== undefined && body.cpf !== null) {
+        const cpfDigits = String(body.cpf).replace(/\D/g, "");
+        if (!validarCpfApi(cpfDigits)) {
+          return res.status(400).json({ status: "erro", mensagem: "CPF do paciente inválido (dígito verificador incorreto)." });
+        }
+        const cpfFmt = formatarCPF(cpfDigits);
+        const cpfAtual = String(p.cpf || "").trim();
+        if (cpfAtual.replace(/\D/g, "") !== cpfDigits) {
+          const dup = await verificarDuplicidadeCpfApi(cpfDigits, pacienteId);
+          if (dup.duplicado) {
+            return res.status(409).json({
+              status: "conflito",
+              mensagem: `CPF já registrado em ${dup.colecao} (${dup.nome} / ${dup.id}).`
+            });
+          }
+          updateDocPayload.cpf = cpfFmt;
+          antesAudit.cpf = cpfAtual;
+          depoisAudit.cpf = cpfFmt;
+          alteracoes.push(`CPF: "${cpfAtual || "vazio"}" → "${cpfFmt}"`);
+        }
+      }
+
+      if (Array.isArray(body.responsaveis_adicionais || body.responsaveisAdicionais)) {
+        const novaLista = (body.responsaveis_adicionais || body.responsaveisAdicionais)
+          .map(r => ({
+            nome: String((r && r.nome) || "").trim(),
+            telefone: String((r && r.telefone) || "").trim(),
+            telefone2: String((r && r.telefone2) || "").trim(),
+            parentesco: String((r && r.parentesco) || "").trim()
+          }))
+          .filter(r => r.nome || r.telefone);
+        const atualLista = Array.isArray(p.responsaveisAdicionais) ? p.responsaveisAdicionais : [];
+        if (JSON.stringify(atualLista) !== JSON.stringify(novaLista)) {
+          updateDocPayload.responsaveisAdicionais = novaLista;
+          antesAudit.responsaveisAdicionais = atualLista;
+          depoisAudit.responsaveisAdicionais = novaLista;
+          alteracoes.push(`Responsáveis Adicionais: ${atualLista.length} → ${novaLista.length}`);
+        }
+      }
+
+      const dpDepois = Object.assign({}, dpAntes);
+      let dpMudou = false;
+
+      const respPagRaw = body.responsavel_pagamento ?? body.responsavelPagamento;
+      if (respPagRaw !== undefined && respPagRaw !== null) {
+        const rp = /outro/i.test(String(respPagRaw)) ? "Outro Responsável" : "O próprio Paciente";
+        if (dpDepois.responsavelPagamento !== rp) {
+          alteracoes.push(`Responsável pelo Pagamento: "${dpDepois.responsavelPagamento}" → "${rp}"`);
+          dpDepois.responsavelPagamento = rp;
+          dpMudou = true;
+        }
+      }
+
+      const nomePagRaw = body.nome_pagador ?? body.nomePagador;
+      if (nomePagRaw !== undefined && nomePagRaw !== null) {
+        const np = String(nomePagRaw).trim();
+        if (dpDepois.nomePagador !== np) {
+          alteracoes.push(`Nome do Pagador: "${dpDepois.nomePagador || "vazio"}" → "${np || "vazio"}"`);
+          dpDepois.nomePagador = np;
+          dpMudou = true;
+        }
+      }
+
+      const cpfPagRaw = body.cpf_pagador ?? body.cpfPagador;
+      if (cpfPagRaw !== undefined && cpfPagRaw !== null) {
+        const rawStr = String(cpfPagRaw).trim();
+        const digitsPag = rawStr.replace(/\D/g, "");
+        const fmtPag = rawStr ? formatarCPF(digitsPag) : "";
+        if (rawStr && !validarCpfApi(digitsPag)) {
+          return res.status(400).json({ status: "erro", mensagem: "CPF do pagador inválido (dígito verificador incorreto)." });
+        }
+        if (dpDepois.cpfPagador !== fmtPag) {
+          alteracoes.push(`CPF do Pagador: "${dpDepois.cpfPagador || "vazio"}" → "${fmtPag || "vazio"}"`);
+          dpDepois.cpfPagador = fmtPag;
+          dpMudou = true;
+        }
+      }
+
+      const opcaoEnvioRaw = body.opcao_envio ?? body.opcaoEnvio ?? body.envio_fatura;
+      if (opcaoEnvioRaw !== undefined && opcaoEnvioRaw !== null) {
+        const normOpt = norm(String(opcaoEnvioRaw));
+        let oe = "WhatsApp";
+        if (normOpt.includes("ambos")) oe = "Ambos";
+        else if (normOpt.includes("mail")) oe = "E-mail";
+        else if (normOpt.includes("somente")) oe = "Somente fatura";
+        if (dpDepois.opcaoEnvio !== oe) {
+          alteracoes.push(`Envio da Fatura/Boleto: "${dpDepois.opcaoEnvio}" → "${oe}"`);
+          dpDepois.opcaoEnvio = oe;
+          dpMudou = true;
+        }
+      }
+
+      const waFatRaw = body.whatsapp_faturamento ?? body.whatsappFaturamento;
+      if (waFatRaw !== undefined && waFatRaw !== null) {
+        const wf = String(waFatRaw).trim();
+        if (dpDepois.whatsappFaturamento !== wf) {
+          alteracoes.push(`WhatsApp Faturamento: "${dpDepois.whatsappFaturamento || "vazio"}" → "${wf || "vazio"}"`);
+          dpDepois.whatsappFaturamento = wf;
+          dpMudou = true;
+        }
+      }
+
+      const reajRaw = body.data_reajuste ?? body.dataReajuste;
+      if (reajRaw !== undefined && reajRaw !== null) {
+        const rj = String(reajRaw).trim();
+        if (rj && !/^(0[1-9]|1[0-2])\/\d{2}$/.test(rj)) {
+          return res.status(400).json({ status: "erro", mensagem: "Data do reajuste inválida. Use o formato MM/AA (ex.: 05/27)." });
+        }
+        if (dpDepois.dataReajuste !== rj) {
+          alteracoes.push(`Data do Reajuste: "${dpDepois.dataReajuste || "vazio"}" → "${rj || "vazio"}"`);
+          dpDepois.dataReajuste = rj;
+          dpMudou = true;
+        }
+      }
+
+      // Regras condicionais do frontend (PatientRecord.tsx L2573-2641)
+      if (dpDepois.responsavelPagamento === "Outro Responsável") {
+        if (!String(dpDepois.nomePagador || "").trim() || !validarCpfApi(dpDepois.cpfPagador)) {
+          return res.status(400).json({
+            status: "erro",
+            mensagem: "Quando Responsável pelo Pagamento é 'Outro Responsável', Nome do Pagador e CPF válido do Pagador são obrigatórios."
+          });
+        }
+      } else {
+        if (dpDepois.nomePagador || dpDepois.cpfPagador) {
+          dpDepois.nomePagador = "";
+          dpDepois.cpfPagador = "";
+          dpMudou = true;
+        }
+      }
+
+      const emailEfetivo = updateDocPayload.email !== undefined ? updateDocPayload.email : (p.email || "");
+      if (dpDepois.opcaoEnvio === "WhatsApp" || dpDepois.opcaoEnvio === "Ambos") {
+        if (!String(dpDepois.whatsappFaturamento || "").trim()) {
+          return res.status(400).json({
+            status: "erro",
+            mensagem: "WhatsApp para Faturamento é obrigatório quando o envio é 'WhatsApp' ou 'Ambos'."
+          });
+        }
+      } else if (dpDepois.whatsappFaturamento) {
+        dpDepois.whatsappFaturamento = "";
+        dpMudou = true;
+      }
+
+      const emailFatFinal = (dpDepois.opcaoEnvio === "E-mail" || dpDepois.opcaoEnvio === "Ambos") ? emailEfetivo : "";
+      if (dpDepois.emailFaturamento !== emailFatFinal) {
+        dpDepois.emailFaturamento = emailFatFinal;
+        dpMudou = true;
+      }
+
+      if (dpMudou) {
+        updateDocPayload.dadosPagamento = dpDepois;
+        antesAudit.dadosPagamento = dpAntes;
+        depoisAudit.dadosPagamento = dpDepois;
+      }
+
+      if (alteracoes.length === 0) {
+        return res.json({ status: "sucesso", mensagem: "Nenhuma alteração necessária.", alteracoes: [], pacienteId });
+      }
+
+      const nowIso = new Date().toISOString();
+      const logId = `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      updateDocPayload.updatedAt = nowIso;
+
+      const batch = db.batch();
+      batch.update(docRef, updateDocPayload);
+      batch.set(db.collection("LogsAuditoria").doc(logId), {
+        id: logId,
+        timestamp: nowIso,
+        userId: actor,
+        action: "UPDATE",
+        collection: "pacientes",
+        documentId: pacienteId,
+        description: `[${origem}] Geral & Contato atualizado (${p.nome || pacienteId}): ${alteracoes.join("; ")}`,
+        origem,
+        operacao: "PATCH_GERAL_CONTATO",
+        ...extrairMetaConfirmacaoApi(body, nowIso),
+        antes: antesAudit,
+        depois: depoisAudit
+      });
+      await batch.commit();
+
+      return res.json({
+        status: "sucesso",
+        pacienteId,
+        nomePaciente: updateDocPayload.nome || p.nome || "",
+        alteracoes,
+        auditLogId: logId
+      });
+    }
+
+    // 7) GET /pacientes/:id/agendamentos?mes=YYYY-MM
+    if (metodo === "GET" && matchAgendamentos) {
+      const pacienteId = decodeURIComponent(matchAgendamentos[1]).trim();
+      const pacSnap = await db.collection("pacientes").doc(pacienteId).get();
+      if (!pacSnap.exists) {
+        return res.status(404).json({ status: "erro", mensagem: "Paciente não encontrado." });
+      }
+      const p = pacSnap.data() || {};
+      const hoje = new Date();
+      const mesParam = String(req.query.mes || `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, "0")}`).trim();
+      const agSnap = await db.collection("agendamentos").where("idPaciente", "==", pacienteId).get();
+
+      const lista = [];
+      let totalRepasse = 0;
+      let totalAjuda = 0;
+      let totalTaxaAdm = 0;
+      let totalAtivos = 0;
+
+      for (const docAg of agSnap.docs) {
+        const a = docAg.data() || {};
+        if (mesParam && (!a.data || !String(a.data).startsWith(mesParam))) continue;
+        const mult = multiplicadorTipoDiaApi(a.tipoDia);
+        const falta = Boolean(a.considerarFalta);
+        const cancelado = a.status === "Cancelado";
+        const baseRepasse = falta ? 0 : (parseNumeroSeguroApi(a.valorRepasse ?? a.valorPlantao, 0));
+        const baseTaxa = falta ? 0 : parseNumeroSeguroApi(a.taxaAdm, 0);
+        const baseAjuda = falta ? 0 : parseNumeroSeguroApi(a.ajudaCusto, 0);
+        const repasseEfetivo = Number((baseRepasse * mult).toFixed(2));
+        const taxaEfetiva = Number((baseTaxa * mult).toFixed(2));
+        const faturamentoTotal = Number((repasseEfetivo + taxaEfetiva + baseAjuda).toFixed(2));
+
+        if (!cancelado && !falta) {
+          totalAtivos++;
+          totalRepasse += repasseEfetivo;
+          totalAjuda += baseAjuda;
+          totalTaxaAdm += taxaEfetiva;
+        }
+
+        lista.push({
+          id: docAg.id,
+          data: a.data || "",
+          horario: a.horario || "",
+          idProfissional: a.idProfissional || "",
+          nomeProfissional: a.nomeProfissional || "",
+          status: a.status || "Confirmado",
+          tipoEscala: a.tipoEscala || a.tipoPlantao || "",
+          tipoDia: a.tipoDia || "Normal",
+          isCuringa: Boolean(a.isCuringa),
+          considerarFalta: falta,
+          motivoFalta: a.motivoFalta || "",
+          escalaCongelada: Boolean(a.escalaCongelada),
+          observacao: a.observacao || "",
+          valorRepasseBase: baseRepasse,
+          valorRepasseEfetivo: repasseEfetivo,
+          ajudaCusto: baseAjuda,
+          taxaAdmEfetiva: taxaEfetiva,
+          faturamentoTotal
+        });
+      }
+
+      lista.sort((x, y) => String(x.data).localeCompare(String(y.data)) || String(x.horario).localeCompare(String(y.horario)));
+
+      return res.json({
+        status: "sucesso",
+        pacienteId,
+        nomePaciente: p.nome || "",
+        mes: mesParam,
+        mesConcluido: mesEstaConcluidoApi(p, `${mesParam}-01`),
+        totalPlantoes: lista.length,
+        totalAtivos,
+        resumoFinanceiro: {
+          repasseTotal: Number(totalRepasse.toFixed(2)),
+          ajudaCustoTotal: Number(totalAjuda.toFixed(2)),
+          taxaAdmTotal: Number(totalTaxaAdm.toFixed(2)),
+          faturamentoTotal: Number((totalRepasse + totalAjuda + totalTaxaAdm).toFixed(2))
+        },
+        agendamentos: lista
+      });
+    }
+
+    // 8) POST /pacientes/:id/agendamentos (agendamento unitário ou em lote)
+    if (metodo === "POST" && matchAgendamentos) {
+      const pacienteId = decodeURIComponent(matchAgendamentos[1]).trim();
+      const pacSnap = await db.collection("pacientes").doc(pacienteId).get();
+      if (!pacSnap.exists) {
+        return res.status(404).json({ status: "erro", mensagem: "Paciente não encontrado." });
+      }
+      const p = pacSnap.data() || {};
+
+      const datasRaw = Array.isArray(body.datas) ? body.datas : (body.data ? [body.data] : []);
+      const datasYmd = datasRaw.map(d => normalizarDataYmdApi(d)).filter(Boolean);
+      if (datasYmd.length === 0) {
+        return res.status(400).json({ status: "erro", mensagem: "Informe ao menos uma data válida (YYYY-MM-DD ou DD/MM/AAAA)." });
+      }
+
+      for (const dt of datasYmd) {
+        if (mesEstaConcluidoApi(p, dt)) {
+          const [yr, mo] = dt.split("-");
+          return res.status(409).json({
+            status: "conflito",
+            mensagem: `A escala de ${mo}/${yr} já está concluída (congelada) para este paciente. Reabra a escala primeiro.`
+          });
+        }
+      }
+
+      const idProfissional = String(body.idProfissional || body.profissionalId || "").trim();
+      const nomeProfissional = String(body.nomeProfissional || body.profissionalNome || "").trim();
+      if (!nomeProfissional) {
+        return res.status(400).json({ status: "erro", mensagem: "Profissional obrigatório para o agendamento." });
+      }
+
+      const tiposPlano = normalizarTiposPlantaoPaciente(p);
+      const modoIdReq = String(body.modoId || body.modo_id || "").trim();
+      const tipoReq = String(body.tipo_escala || body.tipoEscala || "").trim();
+      let chosen = tiposPlano.find(t => t.isPrincipal) || tiposPlano[0];
+      if (modoIdReq) {
+        const byId = tiposPlano.find(t => String(t.id) === modoIdReq);
+        if (byId) chosen = byId;
+      } else if (tipoReq) {
+        const byTipo = tiposPlano.find(t => norm(t.tipoEscala).includes(norm(tipoReq)));
+        if (byTipo) chosen = byTipo;
+      }
+
+      const horaInicio = String(body.horario_inicio || body.horaInicio || chosen.horaInicio || "07:00").trim();
+      const tipoEscalaStr = String(body.tipo_escala || body.tipoEscala || chosen.tipoEscala || "Plantão 24h").trim();
+      const duracaoHrs = extrairDuracaoHorasApi(tipoEscalaStr);
+      const horarioStr = body.horario || `${horaInicio}-${calcularHoraTerminoApi(horaInicio, duracaoHrs)}`;
+
+      const baseRepasse = body.valor_plantao !== undefined ? parseNumeroSeguroApi(body.valor_plantao, chosen.valorPlantao) : chosen.valorPlantao;
+      const baseTransporte = body.valor_transporte !== undefined ? parseNumeroSeguroApi(body.valor_transporte, chosen.valorTransporte) : chosen.valorTransporte;
+      const baseAlimentacao = body.valor_alimentacao !== undefined ? parseNumeroSeguroApi(body.valor_alimentacao, chosen.valorAlimentacao) : chosen.valorAlimentacao;
+      const baseTaxa = body.taxa_adm !== undefined ? parseNumeroSeguroApi(body.taxa_adm, chosen.taxaAdm) : chosen.taxaAdm;
+      const baseAjuda = baseTransporte + baseAlimentacao;
+
+      const tipoDia = ["Normal", "Feriado 20%", "Feriado 50%"].includes(body.tipoDia || body.tipo_dia)
+        ? (body.tipoDia || body.tipo_dia)
+        : "Normal";
+      const isCuringa = Boolean(body.isCuringa ?? body.curinga ?? false);
+      const obsBase = String(body.observacao || "").trim() || (isCuringa ? "CURINGA" : "");
+      const is48h = tipoEscalaStr.toLowerCase().includes("48h");
+      const pagarTransporteDia2 = Boolean(body.pagarTransporte48hDia2 ?? false);
+
+      const nowIso = new Date().toISOString();
+      const logId = `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const batch = db.batch();
+      const criados = [];
+      let parentId = "";
+
+      datasYmd.forEach((dt, idx) => {
+        const ciclo = is48h ? ((idx % 2) + 1) : 1;
+        if (is48h && ciclo === 1) {
+          parentId = `pai-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        }
+        const dayTransporte = (is48h && ciclo === 2 && !pagarTransporteDia2) ? 0 : baseTransporte;
+        const dayAjuda = dayTransporte + baseAlimentacao;
+        const refAg = db.collection("agendamentos").doc();
+        const payloadAg = {
+          idPaciente: pacienteId,
+          idProfissional: idProfissional || "n/a",
+          nomeProfissional,
+          data: dt,
+          horario: horarioStr,
+          valorPlantao: baseRepasse,
+          valorRepasse: baseRepasse,
+          ajudaCusto: dayAjuda,
+          valorTransporte: dayTransporte,
+          valorAlimentacao: baseAlimentacao,
+          taxaAdm: baseTaxa,
+          status: "Confirmado",
+          observacao: obsBase,
+          tipoDia,
+          isCuringa,
+          ciclo,
+          idAgendamentoPai: is48h ? parentId : null,
+          tipoEscala: tipoEscalaStr,
+          tipoPlantao: tipoEscalaStr,
+          duracao: `${duracaoHrs}h`,
+          cargaHoraria: `${duracaoHrs}h`,
+          createdAt: nowIso
+        };
+        batch.set(refAg, payloadAg);
+        criados.push({ id: refAg.id, ...payloadAg });
+      });
+
+      batch.set(db.collection("LogsAuditoria").doc(logId), {
+        id: logId,
+        timestamp: nowIso,
+        userId: actor,
+        action: "CREATE",
+        collection: "agendamentos",
+        documentId: criados.length === 1 ? criados[0].id : pacienteId,
+        description: `[${origem}] ${criados.length} plantão(ões) agendado(s) para ${p.nome || pacienteId} com ${nomeProfissional} em ${datasYmd.join(", ")} (${tipoEscalaStr} / ${tipoDia}${isCuringa ? " / CURINGA" : ""})`,
+        origem,
+        operacao: "POST_AGENDAMENTOS",
+        ...extrairMetaConfirmacaoApi(body, nowIso),
+        depois: { ids: criados.map(c => c.id), total: criados.length, datas: datasYmd }
+      });
+      await batch.commit();
+
+      return res.status(201).json({
+        status: "sucesso",
+        pacienteId,
+        nomePaciente: p.nome || "",
+        totalCriados: criados.length,
+        agendamentos: criados,
+        auditLogId: logId
+      });
+    }
+
+    // 9) POST /pacientes/:id/agendamentos/concluir
+    if (metodo === "POST" && matchAgendamentosConcluir) {
+      const pacienteId = decodeURIComponent(matchAgendamentosConcluir[1]).trim();
+      const pacRef = db.collection("pacientes").doc(pacienteId);
+      const pacSnap = await pacRef.get();
+      if (!pacSnap.exists) return res.status(404).json({ status: "erro", mensagem: "Paciente não encontrado." });
+      const p = pacSnap.data() || {};
+
+      const inicio = normalizarDataYmdApi(body.dataInicio || body.data_inicio);
+      const fim = normalizarDataYmdApi(body.dataFim || body.data_fim);
+      if (!inicio || !fim) {
+        return res.status(400).json({ status: "erro", mensagem: "Informe data_inicio e data_fim (YYYY-MM-DD)." });
+      }
+      const [yr, mo] = inicio.split("-");
+      const mesAnoKey = `${mo.padStart(2, "0")}/${yr}`;
+
+      const agSnap = await db.collection("agendamentos").where("idPaciente", "==", pacienteId).get();
+      const matches = agSnap.docs.filter(d => {
+        const a = d.data() || {};
+        return a.data >= inicio && a.data <= fim && a.status !== "Concluido" && a.status !== "Cancelado" && a.status !== "Faturada";
+      });
+
+      const nowIso = new Date().toISOString();
+      const logId = `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const currentMeses = Array.isArray(p.mesesConcluidos) ? p.mesesConcluidos : [];
+      const updatedMeses = currentMeses.includes(mesAnoKey) ? currentMeses : [...currentMeses, mesAnoKey];
+
+      const batch = db.batch();
+      matches.forEach(d => {
+        batch.update(d.ref, { status: "Concluido", escalaCongelada: true, updatedAt: nowIso });
+      });
+      batch.update(pacRef, { mesesConcluidos: updatedMeses, updatedAt: nowIso });
+      batch.set(db.collection("LogsAuditoria").doc(logId), {
+        id: logId,
+        timestamp: nowIso,
+        userId: actor,
+        action: "UPDATE",
+        collection: "agendamentos",
+        documentId: pacienteId,
+        description: `[${origem}] Escala de ${mesAnoKey} concluída para ${p.nome || pacienteId} (${matches.length} plantão(ões) congelados entre ${inicio} e ${fim})`,
+        origem,
+        operacao: "CONCLUIR_ESCALA",
+        ...extrairMetaConfirmacaoApi(body, nowIso),
+        antes: { mesesConcluidos: currentMeses },
+        depois: { mesesConcluidos: updatedMeses, plantoesConcluidos: matches.length }
+      });
+      await batch.commit();
+
+      return res.json({
+        status: "sucesso",
+        pacienteId,
+        mesAno: mesAnoKey,
+        plantoesConcluidos: matches.length,
+        auditLogId: logId
+      });
+    }
+
+    // 10) POST /pacientes/:id/agendamentos/reabrir
+    if (metodo === "POST" && matchAgendamentosReabrir) {
+      const pacienteId = decodeURIComponent(matchAgendamentosReabrir[1]).trim();
+      const pacRef = db.collection("pacientes").doc(pacienteId);
+      const pacSnap = await pacRef.get();
+      if (!pacSnap.exists) return res.status(404).json({ status: "erro", mensagem: "Paciente não encontrado." });
+      const p = pacSnap.data() || {};
+
+      const inicio = normalizarDataYmdApi(body.dataInicio || body.data_inicio);
+      const fim = normalizarDataYmdApi(body.dataFim || body.data_fim);
+      if (!inicio || !fim) {
+        return res.status(400).json({ status: "erro", mensagem: "Informe data_inicio e data_fim (YYYY-MM-DD)." });
+      }
+      const [yr, mo] = inicio.split("-");
+      const formattedMo = mo.padStart(2, "0");
+      const keysRemover = new Set([`${formattedMo}/${yr}`, `${formattedMo}-${yr}`, `${yr}-${formattedMo}`]);
+
+      const agSnap = await db.collection("agendamentos").where("idPaciente", "==", pacienteId).get();
+      const matches = agSnap.docs.filter(d => {
+        const a = d.data() || {};
+        return a.data >= inicio && a.data <= fim && (a.status === "Concluido" || a.escalaCongelada) && a.status !== "Faturada";
+      });
+
+      const nowIso = new Date().toISOString();
+      const logId = `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const currentMeses = Array.isArray(p.mesesConcluidos) ? p.mesesConcluidos : [];
+      const updatedMeses = currentMeses.filter(m => !keysRemover.has(m));
+
+      const batch = db.batch();
+      matches.forEach(d => {
+        batch.update(d.ref, { status: "Aberta", escalaCongelada: false, updatedAt: nowIso });
+      });
+      batch.update(pacRef, { mesesConcluidos: updatedMeses, updatedAt: nowIso });
+      batch.set(db.collection("LogsAuditoria").doc(logId), {
+        id: logId,
+        timestamp: nowIso,
+        userId: actor,
+        action: "UPDATE",
+        collection: "agendamentos",
+        documentId: pacienteId,
+        description: `[${origem}] Escala de ${formattedMo}/${yr} reaberta para ${p.nome || pacienteId} (${matches.length} plantão(ões) descongelados)`,
+        origem,
+        operacao: "REABRIR_ESCALA",
+        ...extrairMetaConfirmacaoApi(body, nowIso),
+        antes: { mesesConcluidos: currentMeses },
+        depois: { mesesConcluidos: updatedMeses, plantoesReabertos: matches.length }
+      });
+      await batch.commit();
+
+      return res.json({
+        status: "sucesso",
+        pacienteId,
+        mesAno: `${formattedMo}/${yr}`,
+        plantoesReabertos: matches.length,
+        auditLogId: logId
+      });
+    }
+
+    // 11) POST /pacientes/:id/agendamentos/:agId/cancelar
+    if (metodo === "POST" && matchAgendamentoCancelar) {
+      const pacienteId = decodeURIComponent(matchAgendamentoCancelar[1]).trim();
+      const agId = decodeURIComponent(matchAgendamentoCancelar[2]).trim();
+      const agRef = db.collection("agendamentos").doc(agId);
+      const agSnap = await agRef.get();
+      if (!agSnap.exists) return res.status(404).json({ status: "erro", mensagem: "Agendamento não encontrado." });
+      const ag = agSnap.data() || {};
+      if (ag.idPaciente && ag.idPaciente !== pacienteId) {
+        return res.status(400).json({ status: "erro", mensagem: "Este agendamento não pertence ao paciente informado." });
+      }
+      if (ag.status === "Concluido" || ag.escalaCongelada || ag.status === "Faturada" || ag.faturado) {
+        return res.status(409).json({
+          status: "conflito",
+          mensagem: "Plantão bloqueado (Concluído/Congelado ou Faturado). Reabra a escala antes de cancelar."
+        });
+      }
+
+      const motivo = String(body.motivo || "Cancelamento solicitado pelo gestor").trim();
+      const obsNova = (ag.observacao ? `${ag.observacao}\n` : "") + `Motivo: ${motivo}`;
+      const nowIso = new Date().toISOString();
+      const logId = `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+      const batch = db.batch();
+      batch.update(agRef, { status: "Cancelado", observacao: obsNova, updatedAt: nowIso });
+      batch.set(db.collection("LogsAuditoria").doc(logId), {
+        id: logId,
+        timestamp: nowIso,
+        userId: actor,
+        action: "UPDATE",
+        collection: "agendamentos",
+        documentId: agId,
+        description: `[${origem}] Plantão cancelado (${ag.data} / ${ag.nomeProfissional}): Motivo: ${motivo}`,
+        origem,
+        operacao: "CANCELAR_AGENDAMENTO",
+        ...extrairMetaConfirmacaoApi(body, nowIso),
+        antes: { status: ag.status, observacao: ag.observacao || "" },
+        depois: { status: "Cancelado", observacao: obsNova }
+      });
+      await batch.commit();
+
+      return res.json({ status: "sucesso", agendamentoId: agId, auditLogId: logId });
+    }
+
+    // 12) POST /pacientes/:id/agendamentos/:agId/pagar-curinga
+    if (metodo === "POST" && matchAgendamentoPagarCuringa) {
+      const pacienteId = decodeURIComponent(matchAgendamentoPagarCuringa[1]).trim();
+      const agId = decodeURIComponent(matchAgendamentoPagarCuringa[2]).trim();
+      const [pacSnap, agSnap] = await Promise.all([
+        db.collection("pacientes").doc(pacienteId).get(),
+        db.collection("agendamentos").doc(agId).get()
+      ]);
+      if (!agSnap.exists) return res.status(404).json({ status: "erro", mensagem: "Agendamento não encontrado." });
+      const ag = agSnap.data() || {};
+      const p = pacSnap.exists ? (pacSnap.data() || {}) : {};
+      const ehCuringa = Boolean(ag.isCuringa) || String(ag.observacao || "").toLowerCase().includes("curinga");
+      if (!ehCuringa) {
+        return res.status(400).json({ status: "erro", mensagem: "Este plantão não está marcado como CURINGA." });
+      }
+
+      const targetYmd = normalizarDataYmdApi(ag.data);
+      const profId = String(ag.idProfissional || "").trim();
+      const profNome = String(ag.nomeProfissional || "").trim();
+      const profNomeNorm = norm(profNome);
+
+      // Trava anti-duplicidade em debitos_profissionais
+      const debSnap = await db.collection("debitos_profissionais").get();
+      for (const dDoc of debSnap.docs) {
+        const d = dDoc.data() || {};
+        if (!norm(d.motivo).includes("curinga")) continue;
+        if (normalizarDataYmdApi(d.data) !== targetYmd) continue;
+        const dProfId = String(d.idProfissional || d.profissionalId || "").trim();
+        const idBate = Boolean(profId && dProfId && dProfId === profId);
+        const nomeBate = Boolean(profNomeNorm && norm(d.nomeProfissional) === profNomeNorm);
+        if (idBate || nomeBate) {
+          const dataBr = targetYmd ? targetYmd.split("-").reverse().join("/") : ag.data;
+          return res.status(409).json({
+            status: "duplicidade",
+            mensagem: `Atenção: já existe um lançamento de CURINGA registrado em Gestão de Débitos para ${profNome || "esta profissional"} na data ${dataBr}.`
+          });
+        }
+      }
+
+      const mult = multiplicadorTipoDiaApi(ag.tipoDia);
+      const repasseBase = parseNumeroSeguroApi(ag.valorRepasse ?? ag.valorPlantao, 0);
+      const ajudaBase = parseNumeroSeguroApi(ag.ajudaCusto, 0);
+      const valorCalculado = Number(((repasseBase * mult) + ajudaBase).toFixed(2));
+      const valorFinal = body.valor !== undefined ? parseNumeroSeguroApi(body.valor, valorCalculado) : valorCalculado;
+      const obsDebito = String(body.observacao || `Pagamento Curinga - Plantão ${targetYmd} (${p.nome || pacienteId})`).trim();
+
+      const nowIso = new Date().toISOString();
+      const debId = `deb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const logId = `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const debitoPayload = {
+        id: debId,
+        idProfissional: profId || "n/a",
+        nomeProfissional: profNome,
+        idPaciente: pacienteId,
+        nomePaciente: p.nome || "",
+        data: targetYmd,
+        valor: valorFinal,
+        motivo: "Curinga",
+        status: "pendente",
+        observacao: obsDebito,
+        agendamentoIdOrigem: agId,
+        createdAt: nowIso
+      };
+
+      const batch = db.batch();
+      batch.set(db.collection("debitos_profissionais").doc(debId), debitoPayload);
+      batch.set(db.collection("LogsAuditoria").doc(logId), {
+        id: logId,
+        timestamp: nowIso,
+        userId: actor,
+        action: "CREATE",
+        collection: "debitos_profissionais",
+        documentId: debId,
+        description: `[${origem}] Pagamento Curinga registrado em Gestão de Débitos: ${profNome} | Paciente ${p.nome || pacienteId} | Data ${targetYmd} | Valor ${formatarMoeda(valorFinal)}`,
+        origem,
+        operacao: "PAGAR_CURINGA_PLANTAO",
+        ...extrairMetaConfirmacaoApi(body, nowIso),
+        depois: debitoPayload
+      });
+      await batch.commit();
+
+      return res.status(201).json({
+        status: "sucesso",
+        debitoId: debId,
+        valor: valorFinal,
+        auditLogId: logId
+      });
+    }
+
+    // 13) PATCH /pacientes/:id/agendamentos/:agId (editar plantão + falta)
+    if (metodo === "PATCH" && matchAgendamentoId) {
+      const pacienteId = decodeURIComponent(matchAgendamentoId[1]).trim();
+      const agId = decodeURIComponent(matchAgendamentoId[2]).trim();
+      const [pacSnap, agSnap] = await Promise.all([
+        db.collection("pacientes").doc(pacienteId).get(),
+        db.collection("agendamentos").doc(agId).get()
+      ]);
+      if (!agSnap.exists) return res.status(404).json({ status: "erro", mensagem: "Agendamento não encontrado." });
+      const ag = agSnap.data() || {};
+      const p = pacSnap.exists ? (pacSnap.data() || {}) : {};
+      if (ag.status === "Faturada" || ag.faturado || ag.status === "Concluido" || ag.escalaCongelada) {
+        return res.status(409).json({
+          status: "conflito",
+          mensagem: "Plantão bloqueado (Faturado ou Concluído/Congelado). Edição não permitida."
+        });
+      }
+
+      const tiposPlano = normalizarTiposPlantaoPaciente(p);
+      const novaData = body.data ? normalizarDataYmdApi(body.data) : ag.data;
+      const novoProfId = body.idProfissional !== undefined ? String(body.idProfissional).trim() : ag.idProfissional;
+      const novoProfNome = body.nomeProfissional !== undefined ? String(body.nomeProfissional).trim() : ag.nomeProfissional;
+      const novoTipoDia = ["Normal", "Feriado 20%", "Feriado 50%"].includes(body.tipoDia || body.tipo_dia)
+        ? (body.tipoDia || body.tipo_dia)
+        : (ag.tipoDia || "Normal");
+      const novoCuringa = (body.isCuringa ?? body.curinga) !== undefined ? Boolean(body.isCuringa ?? body.curinga) : Boolean(ag.isCuringa);
+      const novaFalta = body.considerarFalta !== undefined ? Boolean(body.considerarFalta) : Boolean(ag.considerarFalta);
+      const novoMotivoFalta = novaFalta ? String(body.motivoFalta || ag.motivoFalta || "Não Informado").trim() : "";
+
+      let novoHorario = ag.horario || "07:00-19:00";
+      let novoTipoEscala = ag.tipoEscala || ag.tipoPlantao || "Plantão 24h";
+      let baseRepasse = parseNumeroSeguroApi(ag.valorRepasse ?? ag.valorPlantao, 0);
+      let baseAjuda = parseNumeroSeguroApi(ag.ajudaCusto, 0);
+      let baseTaxa = parseNumeroSeguroApi(ag.taxaAdm, 0);
+
+      if (body.modoId || body.tipo_escala || body.tipoEscala) {
+        const chosen =
+          (body.modoId && tiposPlano.find(t => String(t.id) === String(body.modoId))) ||
+          tiposPlano.find(t => norm(t.tipoEscala).includes(norm(body.tipo_escala || body.tipoEscala))) ||
+          tiposPlano[0];
+        if (chosen) {
+          novoTipoEscala = chosen.tipoEscala;
+          const dur = extrairDuracaoHorasApi(chosen.tipoEscala);
+          novoHorario = `${chosen.horaInicio}-${calcularHoraTerminoApi(chosen.horaInicio, dur)}`;
+          baseRepasse = chosen.valorPlantao;
+          baseAjuda = chosen.ajudaCusto;
+          baseTaxa = chosen.taxaAdm;
+        }
+      }
+      if (body.horario) novoHorario = String(body.horario).trim();
+      if (body.valor_plantao !== undefined) baseRepasse = parseNumeroSeguroApi(body.valor_plantao, baseRepasse);
+      if (body.ajuda_custo !== undefined) baseAjuda = parseNumeroSeguroApi(body.ajuda_custo, baseAjuda);
+      if (body.taxa_adm !== undefined) baseTaxa = parseNumeroSeguroApi(body.taxa_adm, baseTaxa);
+
+      let obsLimpa = body.observacao !== undefined ? String(body.observacao).trim() : String(ag.observacao || "").trim();
+      if (!novoCuringa) {
+        if (obsLimpa.toUpperCase() === "CURINGA") obsLimpa = "";
+        else if (obsLimpa.toUpperCase().includes("CURINGA")) obsLimpa = obsLimpa.replace(/curinga/gi, "").trim();
+      } else if (!obsLimpa) {
+        obsLimpa = "CURINGA";
+      }
+
+      const durHrs = extrairDuracaoHorasApi(novoTipoEscala);
+      const nowIso = new Date().toISOString();
+      const logId = `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+      const updateAgPayload = {
+        idProfissional: novoProfId || "n/a",
+        nomeProfissional: novoProfNome,
+        data: novaData,
+        horario: novoHorario,
+        valorPlantao: novaFalta ? 0 : baseRepasse,
+        valorRepasse: novaFalta ? 0 : baseRepasse,
+        ajudaCusto: novaFalta ? 0 : baseAjuda,
+        taxaAdm: novaFalta ? 0 : baseTaxa,
+        tipoDia: novoTipoDia,
+        isCuringa: novoCuringa,
+        observacao: obsLimpa,
+        considerarFalta: novaFalta,
+        motivoFalta: novoMotivoFalta,
+        atendimentoRealizado: body.atendimentoRealizado || ag.atendimentoRealizado || (novaFalta ? "Não" : "Sim"),
+        tipoEscala: novoTipoEscala,
+        tipoPlantao: novoTipoEscala,
+        duracao: `${durHrs}h`,
+        cargaHoraria: `${durHrs}h`,
+        updatedAt: nowIso
+      };
+
+      const batch = db.batch();
+      batch.update(db.collection("agendamentos").doc(agId), updateAgPayload);
+      if (novaFalta && !ag.considerarFalta && novoProfId && novoProfId !== "n/a") {
+        const ocRef = db.collection("profissionais").doc(novoProfId).collection("ocorrencias").doc();
+        batch.set(ocRef, {
+          data: novaData,
+          paciente: p.nome || "Não Informado",
+          pacienteNome: p.nome || "Não Informado",
+          pacienteId,
+          descricao: `Falta registrada via Agenda. Motivo: ${novoMotivoFalta || "Não Informado"}`,
+          tipo: "automatica",
+          bloquearEscala: false,
+          mesAno: String(novaData).substring(0, 7),
+          timestamp: admin.firestore.FieldValue.serverTimestamp()
+        });
+      }
+      batch.set(db.collection("LogsAuditoria").doc(logId), {
+        id: logId,
+        timestamp: nowIso,
+        userId: actor,
+        action: "UPDATE",
+        collection: "agendamentos",
+        documentId: agId,
+        description: `[${origem}] Plantão editado (${novaData} / ${novoProfNome} / ${novoTipoDia}${novaFalta ? " / FALTA" : ""})`,
+        origem,
+        operacao: "PATCH_AGENDAMENTO",
+        ...extrairMetaConfirmacaoApi(body, nowIso),
+        antes: { data: ag.data, nomeProfissional: ag.nomeProfissional, horario: ag.horario, tipoDia: ag.tipoDia, isCuringa: ag.isCuringa, considerarFalta: ag.considerarFalta },
+        depois: updateAgPayload
+      });
+      await batch.commit();
+
+      return res.json({ status: "sucesso", agendamentoId: agId, auditLogId: logId, agendamento: updateAgPayload });
+    }
+
+    // 14) DELETE /pacientes/:id/agendamentos/:agId (exclusão definitiva explícita)
+    if (metodo === "DELETE" && matchAgendamentoId) {
+      const pacienteId = decodeURIComponent(matchAgendamentoId[1]).trim();
+      const agId = decodeURIComponent(matchAgendamentoId[2]).trim();
+      const agRef = db.collection("agendamentos").doc(agId);
+      const agSnap = await agRef.get();
+      if (!agSnap.exists) return res.status(404).json({ status: "erro", mensagem: "Agendamento não encontrado." });
+      const ag = agSnap.data() || {};
+      if (ag.idPaciente && ag.idPaciente !== pacienteId) {
+        return res.status(400).json({ status: "erro", mensagem: "Este agendamento não pertence ao paciente informado." });
+      }
+      if (ag.status === "Concluido" || ag.escalaCongelada || ag.status === "Faturada" || ag.faturado) {
+        return res.status(409).json({
+          status: "conflito",
+          mensagem: "Escala fechada/faturada. Não é possível excluir permanentemente este plantão."
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+      const logId = `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const batch = db.batch();
+      batch.delete(agRef);
+      batch.set(db.collection("LogsAuditoria").doc(logId), {
+        id: logId,
+        timestamp: nowIso,
+        userId: actor,
+        action: "DELETE",
+        collection: "agendamentos",
+        documentId: agId,
+        description: `[${origem}] Plantão EXCLUÍDO permanentemente (${ag.data} / ${ag.nomeProfissional} / Paciente ${pacienteId})`,
+        origem,
+        operacao: "DELETE_AGENDAMENTO",
+        ...extrairMetaConfirmacaoApi(body, nowIso),
+        antes: ag,
+        depois: null
+      });
+      await batch.commit();
+
+      return res.json({ status: "sucesso", agendamentoIdExcluido: agId, auditLogId: logId });
     }
 
     return res.status(404).json({
