@@ -1011,6 +1011,27 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
   const [motivoFalta, setMotivoFalta] = useState<string>('Não Informado');
   const [atendimentoRealizado, setAtendimentoRealizado] = useState<string>('Sim');
   const [detailsObservacao, setDetailsObservacao] = useState<string>('');
+  const [detailsManualCostEnabled, setDetailsManualCostEnabled] = useState<boolean>(false);
+  const [detailsManualRepasse, setDetailsManualRepasse] = useState<string>('');
+  const [detailsManualAjuda, setDetailsManualAjuda] = useState<string>('');
+  const [detailsManualTaxa, setDetailsManualTaxa] = useState<string>('');
+
+  const parseManualCostValue = (raw: string): number | null => {
+    const cleaned = String(raw || '').replace(/R\$/gi, '').replace(/\s+/g, '').trim();
+    if (!cleaned) return 0;
+    let normalized = cleaned;
+    if (cleaned.includes('.') && cleaned.includes(',')) {
+      normalized =
+        cleaned.lastIndexOf(',') > cleaned.lastIndexOf('.')
+          ? cleaned.replace(/\./g, '').replace(',', '.')
+          : cleaned.replace(/,/g, '');
+    } else if (cleaned.includes(',')) {
+      normalized = cleaned.replace(',', '.');
+    }
+    const parsed = Number(normalized);
+    if (!Number.isFinite(parsed) || parsed < 0) return null;
+    return parsed;
+  };
 
   // Shift Audit Inspector Modal state
   const [inspectedShiftJson, setInspectedShiftJson] = useState<any>(null);
@@ -8776,6 +8797,17 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
         const dComputedRepasseValue = dBaseRepasseValue * dMultiplier;
         const dComputedTaxaValue = dBaseTaxaValue * dMultiplier;
         const dComputedAjudaValue = dBaseAjudaValue;
+        const dEffectiveRepasse = detailsManualCostEnabled
+          ? (parseManualCostValue(detailsManualRepasse) ?? 0)
+          : dComputedRepasseValue;
+        const dEffectiveAjuda = detailsManualCostEnabled
+          ? (parseManualCostValue(detailsManualAjuda) ?? 0)
+          : dComputedAjudaValue;
+        const dEffectiveTaxa = detailsManualCostEnabled
+          ? (parseManualCostValue(detailsManualTaxa) ?? 0)
+          : dComputedTaxaValue;
+        const dEffectiveFaturaTotal = dEffectiveRepasse + dEffectiveAjuda + dEffectiveTaxa;
+        const dEffectiveRepasseAjudaTotal = dEffectiveRepasse + dEffectiveAjuda;
 
         return (
           <div className="fixed inset-0 bg-slate-900/65 backdrop-blur-sm flex items-center justify-center z-50 animate-in fade-in-30 p-2 sm:p-4 overflow-y-auto">
@@ -8788,7 +8820,10 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
                 </h3>
                 <button
                   type="button"
-                  onClick={() => setDetailsModalOpen(false)}
+                  onClick={() => {
+                    setDetailsModalOpen(false);
+                    setDetailsManualCostEnabled(false);
+                  }}
                   className="text-slate-400 hover:text-slate-600 transition-colors p-1 rounded-lg hover:bg-slate-100 cursor-pointer"
                 >
                   <X size={16} />
@@ -9108,6 +9143,10 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
                               // Infer the best shift template matching first hour block or default
                               const matchOpt = availableShifts.find(opt => selectedShiftForDetails.horario?.startsWith(opt.horaInicio)) || availableShifts[0];
                               setDetailsPlantaoOptionId(matchOpt.id);
+                              setDetailsManualCostEnabled(false);
+                              setDetailsManualRepasse('');
+                              setDetailsManualAjuda('');
+                              setDetailsManualTaxa('');
                               
                               setIsEditingDetails(true);
                             }}
@@ -9375,30 +9414,94 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
                   </div>
 
                   {/* Financial update preview box */}
-                  <div className="bg-slate-50 border border-slate-150 rounded-xl p-3.5 space-y-1.5">
-                    <div className="text-[9px] font-black text-slate-450 uppercase tracking-widest block border-b border-slate-100 pb-0.5">
-                      Atualização de Custos (Novos Valores)
+                  <div className="bg-slate-50 border border-slate-150 rounded-xl p-3.5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-1">
+                      <span className="text-[9px] font-black text-slate-450 uppercase tracking-widest">
+                        Atualização de Custos (Novos Valores)
+                      </span>
+                      <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 select-none cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={detailsManualCostEnabled}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setDetailsManualCostEnabled(checked);
+                            if (checked) {
+                              setDetailsManualRepasse(dComputedRepasseValue.toFixed(2).replace('.', ','));
+                              setDetailsManualAjuda(dComputedAjudaValue.toFixed(2).replace('.', ','));
+                              setDetailsManualTaxa(dComputedTaxaValue.toFixed(2).replace('.', ','));
+                            }
+                          }}
+                          className="w-3.5 h-3.5 text-sky-600 rounded border-slate-300 focus:ring-sky-500 cursor-pointer"
+                        />
+                        <span>Editar valores manualmente</span>
+                      </label>
                     </div>
-                    <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-xs text-slate-650 font-sans">
+                    <div className="grid grid-cols-2 items-center gap-x-2 gap-y-1.5 text-xs text-slate-650 font-sans">
                       <span>Novo Repasse:</span>
-                      <span className="font-semibold text-slate-800 text-right font-mono">R$ {dComputedRepasseValue.toFixed(2)}</span>
+                      {detailsManualCostEnabled ? (
+                        <div className="flex items-center justify-end gap-1">
+                          <span className="text-[11px] text-slate-500 font-mono">R$</span>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={detailsManualRepasse}
+                            onChange={(e) => setDetailsManualRepasse(e.target.value)}
+                            placeholder="0,00"
+                            className="w-28 text-right font-mono text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md px-2 py-1 focus:outline-none focus:ring-1 focus:ring-sky-500 focus:border-sky-500"
+                          />
+                        </div>
+                      ) : (
+                        <span className="font-semibold text-slate-800 text-right font-mono">R$ {dComputedRepasseValue.toFixed(2)}</span>
+                      )}
+
                       <span>Nova Ajuda:</span>
-                      <span className="font-semibold text-slate-800 text-right font-mono">R$ {dComputedAjudaValue.toFixed(2)}</span>
+                      {detailsManualCostEnabled ? (
+                        <div className="flex items-center justify-end gap-1">
+                          <span className="text-[11px] text-slate-500 font-mono">R$</span>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={detailsManualAjuda}
+                            onChange={(e) => setDetailsManualAjuda(e.target.value)}
+                            placeholder="0,00"
+                            className="w-28 text-right font-mono text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md px-2 py-1 focus:outline-none focus:ring-1 focus:ring-sky-500 focus:border-sky-500"
+                          />
+                        </div>
+                      ) : (
+                        <span className="font-semibold text-slate-800 text-right font-mono">R$ {dComputedAjudaValue.toFixed(2)}</span>
+                      )}
+
                       {userRole?.toLowerCase() === 'administrador' && (
                         <>
                           <span>Nova Taxa Adm:</span>
-                          <span className="font-semibold text-slate-800 text-right font-mono">R$ {dComputedTaxaValue.toFixed(2)}</span>
+                          {detailsManualCostEnabled ? (
+                            <div className="flex items-center justify-end gap-1">
+                              <span className="text-[11px] text-slate-500 font-mono">R$</span>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                value={detailsManualTaxa}
+                                onChange={(e) => setDetailsManualTaxa(e.target.value)}
+                                placeholder="0,00"
+                                className="w-28 text-right font-mono text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-md px-2 py-1 focus:outline-none focus:ring-1 focus:ring-sky-500 focus:border-sky-500"
+                              />
+                            </div>
+                          ) : (
+                            <span className="font-semibold text-slate-800 text-right font-mono">R$ {dComputedTaxaValue.toFixed(2)}</span>
+                          )}
                         </>
                       )}
+
                       {userRole?.toLowerCase() === 'administrador' ? (
-                        <div className="col-span-2 border-t border-slate-150 pt-1 flex justify-between font-bold text-emerald-700">
+                        <div className="col-span-2 border-t border-slate-150 pt-1.5 flex justify-between font-bold text-emerald-700">
                           <span>Nova Fatura Paciente:</span>
-                          <span className="font-mono">R$ {(dComputedRepasseValue + dComputedTaxaValue + dComputedAjudaValue).toFixed(2)}</span>
+                          <span className="font-mono">R$ {dEffectiveFaturaTotal.toFixed(2)}</span>
                         </div>
                       ) : (
-                        <div className="col-span-2 border-t border-slate-150 pt-1 flex justify-between font-bold text-emerald-700">
+                        <div className="col-span-2 border-t border-slate-150 pt-1.5 flex justify-between font-bold text-emerald-700">
                           <span>Novo Total Repasse + Ajuda:</span>
-                          <span className="font-mono">R$ {(dComputedRepasseValue + dComputedAjudaValue).toFixed(2)}</span>
+                          <span className="font-mono">R$ {dEffectiveRepasseAjudaTotal.toFixed(2)}</span>
                         </div>
                       )}
                     </div>
@@ -9407,7 +9510,10 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
                   <div className="flex gap-2 pt-3 border-t border-slate-100">
                     <GlossyButton
                       type="button"
-                      onClick={() => setIsEditingDetails(false)}
+                      onClick={() => {
+                        setIsEditingDetails(false);
+                        setDetailsManualCostEnabled(false);
+                      }}
                       variant="gray"
                       className="flex-1"
                     >
@@ -9458,6 +9564,38 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
                             isFeriado
                           );
 
+                          const saveMultiplier =
+                            detailsTipoDia === 'Feriado 20%' ? 1.2 : detailsTipoDia === 'Feriado 50%' ? 1.5 : 1.0;
+
+                          let savedRepasseValue = plantaoFinal;
+                          let savedAjudaValue = finalAjuda;
+                          let savedTaxaAdmValue = taxaAdmFinal;
+                          let savedValorTotal = Number(
+                            ((plantaoFinal * saveMultiplier) + (taxaAdmFinal * saveMultiplier) + finalAjuda).toFixed(2)
+                          );
+
+                          if (detailsManualCostEnabled) {
+                            const manualRepasseNum = parseManualCostValue(detailsManualRepasse);
+                            const manualAjudaNum = parseManualCostValue(detailsManualAjuda);
+                            const manualTaxaNum = parseManualCostValue(detailsManualTaxa);
+
+                            if (manualRepasseNum === null || manualAjudaNum === null || manualTaxaNum === null) {
+                              toast.error('Informe valores numéricos válidos (não negativos) para Repasse, Ajuda e Taxa Adm.');
+                              return;
+                            }
+
+                            savedRepasseValue =
+                              saveMultiplier === 1.0
+                                ? Number(manualRepasseNum.toFixed(2))
+                                : Number((manualRepasseNum / saveMultiplier).toFixed(4));
+                            savedTaxaAdmValue =
+                              saveMultiplier === 1.0
+                                ? Number(manualTaxaNum.toFixed(2))
+                                : Number((manualTaxaNum / saveMultiplier).toFixed(4));
+                            savedAjudaValue = Number(manualAjudaNum.toFixed(2));
+                            savedValorTotal = Number((manualRepasseNum + manualAjudaNum + manualTaxaNum).toFixed(2));
+                          }
+
                           const getTerminoTime = (startTime: string, duration: number): string => {
                             try {
                               const [h, m] = startTime.split(':').map(Number);
@@ -9492,10 +9630,11 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
                                 nomeProfissional: detailsProfName,
                                 data: detailsDate,
                                 horario: `${chosenHoraInicio}-${getTerminoTime(chosenHoraInicio, durationHrs)}`,
-                                valorPlantao: considerarFalta ? 0 : plantaoFinal,
-                                valorRepasse: considerarFalta ? 0 : plantaoFinal,
-                                ajudaCusto: considerarFalta ? 0 : finalAjuda,
-                                taxaAdm: considerarFalta ? 0 : taxaAdmFinal,
+                                valorPlantao: considerarFalta ? 0 : savedRepasseValue,
+                                valorRepasse: considerarFalta ? 0 : savedRepasseValue,
+                                ajudaCusto: considerarFalta ? 0 : savedAjudaValue,
+                                taxaAdm: considerarFalta ? 0 : savedTaxaAdmValue,
+                                valorTotal: considerarFalta ? 0 : savedValorTotal,
                                 tipoDia: detailsTipoDia,
                                 isCuringa: detailsCuringa,
                                 observacao: cleanObs,
@@ -9542,6 +9681,7 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
 
                               setSelectedShiftForDetails(updatedAg);
                               setIsEditingDetails(false);
+                              setDetailsManualCostEnabled(false);
                               showSuccessToast('Plantão atualizado com sucesso!', 'Plantão Atualizado');
                             } catch (err) {
                               toast.error('Erro ao atualizar plantão.');
