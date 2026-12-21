@@ -45,8 +45,46 @@ export const Profissionais: React.FC<ProfissionaisProps> = ({
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [editingProf, setEditingProf] = useState<Profissional | null>(null);
+  const getCurrentMonthDateRange = () => {
+    const now = new Date();
+    const yr = now.getFullYear();
+    const mo = now.getMonth();
+    const firstDay = `${yr}-${String(mo + 1).padStart(2, '0')}-01`;
+    const lastDayNum = new Date(yr, mo + 1, 0).getDate();
+    const lastDay = `${yr}-${String(mo + 1).padStart(2, '0')}-${String(lastDayNum).padStart(2, '0')}`;
+    return { firstDay, lastDay };
+  };
+
+  const normalizeAgendaDateYmd = (val: any): string => {
+    if (!val) return '';
+    try {
+      if (typeof val === 'string') {
+        const trimmed = val.trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+        const brMatch = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+        if (brMatch) return `${brMatch[3]}-${brMatch[2].padStart(2, '0')}-${brMatch[1].padStart(2, '0')}`;
+        if (/^\d{4}-\d{2}-\d{2}T/.test(trimmed)) return trimmed.slice(0, 10);
+        const d = new Date(trimmed);
+        if (!isNaN(d.getTime())) {
+          return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        }
+        return '';
+      }
+      let dt: Date | null = null;
+      if (typeof val?.toDate === 'function') dt = val.toDate();
+      else if (val instanceof Date) dt = val;
+      else if (typeof val?.seconds === 'number') dt = new Date(val.seconds * 1000);
+      if (dt && !isNaN(dt.getTime())) {
+        return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+      }
+    } catch {}
+    return '';
+  };
+
   const [activeTab, setActiveTab] = useState<'dados' | 'agenda' | 'cracha' | 'ocorrencias'>('dados');
-  const [mesFiltroAgenda, setMesFiltroAgenda] = useState(() => new Date().toISOString().slice(0, 7));
+  const [agendaPacienteBusca, setAgendaPacienteBusca] = useState('');
+  const [agendaDataInicio, setAgendaDataInicio] = useState(() => getCurrentMonthDateRange().firstDay);
+  const [agendaDataFim, setAgendaDataFim] = useState(() => getCurrentMonthDateRange().lastDay);
   const [agendamentosProf, setAgendamentosProf] = useState<Agendamento[]>([]);
   const [loadingAgenda, setLoadingAgenda] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -276,32 +314,159 @@ export const Profissionais: React.FC<ProfissionaisProps> = ({
     }
   }, [successMessage]);
 
+  // Ao abrir a aba "Agenda" ou trocar de profissional, inicia automaticamente no mês atual
   useEffect(() => {
-    if (editingProf && activeTab === 'agenda') {
+    if (editingProf?.id && activeTab === 'agenda') {
+      const { firstDay, lastDay } = getCurrentMonthDateRange();
+      setAgendaDataInicio(firstDay);
+      setAgendaDataFim(lastDay);
+      setAgendaPacienteBusca('');
+      setPlantaoSelecionado(null);
+    }
+  }, [editingProf?.id, activeTab]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadProfissionalAgendamentos = async () => {
+      if (!editingProf || activeTab !== 'agenda') {
+        setAgendamentosProf([]);
+        setLoadingAgenda(false);
+        return;
+      }
+
       setLoadingAgenda(true);
       const targetProfId = String(editingProf.id || (editingProf as any).idDoc || '').trim();
-      const agList = (agendamentos || []).filter(a => {
-        const aAny = a as any;
-        const profId = String(a.idProfissional || aAny.profissionalId || aAny.cuidadorId || aAny.idFuncionario || '').trim();
-        return (profId && targetProfId && profId === targetProfId) || a.idProfissional === editingProf.id;
-      });
-      agList.sort((a, b) => {
-        const dateA = a.data || '';
-        const dateB = b.data || '';
-        if (dateA !== dateB) {
-          return dateB.localeCompare(dateA);
+      const targetProfNameNorm = normalizeText(editingProf.nome || '').trim();
+
+      const matchesProfessional = (a: any): boolean => {
+        if (!a) return false;
+        const profId = String(a.idProfissional || a.profissionalId || a.cuidadorId || a.idFuncionario || '').trim();
+        if (profId && targetProfId && profId === targetProfId) return true;
+        if (a.idProfissional && editingProf.id && a.idProfissional === editingProf.id) return true;
+        if (targetProfNameNorm) {
+          const shiftProfNameNorm = normalizeText(
+            a.nomeProfissional || a.profissionalNome || a.profissional || a.nomeCuidador || ''
+          ).trim();
+          if (shiftProfNameNorm && shiftProfNameNorm === targetProfNameNorm) return true;
         }
-        const timeA = a.horario || '';
-        const timeB = b.horario || '';
-        return timeB.localeCompare(timeA);
-      });
-      setAgendamentosProf(agList);
-      setLoadingAgenda(false);
-    } else {
-      setAgendamentosProf([]);
-      setLoadingAgenda(false);
-    }
-  }, [editingProf?.id, activeTab, agendamentos]);
+        return false;
+      };
+
+      const mergeAndSort = (items: Agendamento[]): Agendamento[] => {
+        const byId = new Map<string, Agendamento>();
+        items.forEach((item) => {
+          if (!item) return;
+          const normalizedDate = normalizeAgendaDateYmd((item as any).data);
+          const key = item.id || `${normalizedDate}_${item.horario || ''}_${item.idPaciente || ''}`;
+          byId.set(key, {
+            ...item,
+            data: normalizedDate || item.data || '',
+          });
+        });
+
+        const sorted = Array.from(byId.values());
+        sorted.sort((a, b) => {
+          const dateA = normalizeAgendaDateYmd((a as any).data);
+          const dateB = normalizeAgendaDateYmd((b as any).data);
+          if (dateA !== dateB) {
+            return dateB.localeCompare(dateA);
+          }
+          const timeA = a.horario || '';
+          const timeB = b.horario || '';
+          return timeB.localeCompare(timeA);
+        });
+        return sorted;
+      };
+
+      // 1. Carregamento imediato do estado em memória
+      const memoryMatches = (agendamentos || []).filter(matchesProfessional);
+      if (!cancelled) {
+        setAgendamentosProf(mergeAndSort(memoryMatches));
+      }
+
+      // 2. Busca direta e completa no Firestore (coleção agendamentos) para garantir histórico integral
+      if (!isQuotaExceeded && !isTestMode) {
+        try {
+          const agColl = collection(db, 'agendamentos');
+          const queries: Promise<any>[] = [];
+          if (targetProfId) {
+            queries.push(getDocs(query(agColl, where('idProfissional', '==', targetProfId))).catch(() => null));
+            queries.push(getDocs(query(agColl, where('profissionalId', '==', targetProfId))).catch(() => null));
+          }
+          if (editingProf.nome && editingProf.nome.trim()) {
+            queries.push(getDocs(query(agColl, where('nomeProfissional', '==', editingProf.nome.trim()))).catch(() => null));
+          }
+
+          const snaps = await Promise.all(queries);
+          const firestoreItems: Agendamento[] = [];
+          snaps.forEach((snap) => {
+            if (!snap || !snap.docs) return;
+            snap.docs.forEach((docSnap: any) => {
+              firestoreItems.push({ id: docSnap.id, ...docSnap.data() } as Agendamento);
+            });
+          });
+
+          if (!cancelled) {
+            setAgendamentosProf(mergeAndSort([...memoryMatches, ...firestoreItems]));
+          }
+        } catch (err) {
+          console.warn('Aviso ao consultar agendamentos do profissional no Firestore:', err);
+        }
+      }
+
+      if (!cancelled) {
+        setLoadingAgenda(false);
+      }
+    };
+
+    loadProfissionalAgendamentos();
+    return () => {
+      cancelled = true;
+    };
+  }, [editingProf?.id, editingProf?.nome, activeTab, agendamentos, isQuotaExceeded, isTestMode]);
+
+  const resolvePatientNameForShift = (ag: Agendamento): string => {
+    const agAny = ag as any;
+    const pacIdAlvo = String(ag.idPaciente || agAny.pacienteId || agAny.idClient || agAny.clienteId || '').trim();
+    const patientObj = (pacientes || []).find((p) => {
+      const pId = String(p.id || (p as any).idDoc || '').trim();
+      if (pId && pacIdAlvo && pId === pacIdAlvo) return true;
+      const rawPac = String(ag.idPaciente || agAny.pacienteId || agAny.paciente || '').trim().toLowerCase();
+      if (rawPac && p.nome && p.nome.toLowerCase() === rawPac) return true;
+      return false;
+    });
+
+    return (
+      agAny.nomePaciente ||
+      agAny.pacienteNome ||
+      patientObj?.nome ||
+      (patientObj as any)?.nomeCompleto ||
+      (typeof agAny.paciente === 'string' && isNaN(Number(agAny.paciente)) ? agAny.paciente : '') ||
+      agAny.nome ||
+      'Paciente não identificado'
+    );
+  };
+
+  const agendamentosProfFiltrados = useMemo(() => {
+    const termoNorm = normalizeText(agendaPacienteBusca).trim();
+    return agendamentosProf.filter((ag) => {
+      const ymd = normalizeAgendaDateYmd((ag as any).data);
+      if (agendaDataInicio && (!ymd || ymd < agendaDataInicio)) {
+        return false;
+      }
+      if (agendaDataFim && (!ymd || ymd > agendaDataFim)) {
+        return false;
+      }
+      if (termoNorm) {
+        const pacNomeNorm = normalizeText(resolvePatientNameForShift(ag));
+        if (!pacNomeNorm.includes(termoNorm)) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [agendamentosProf, agendaDataInicio, agendaDataFim, agendaPacienteBusca, pacientes]);
 
   useEffect(() => {
     if (editingProf && activeTab === 'ocorrencias') {
@@ -2753,15 +2918,122 @@ export const Profissionais: React.FC<ProfissionaisProps> = ({
                     );
                   }
 
+                  const currentMonthRange = getCurrentMonthDateRange();
+                  const isMesAtualAtivo =
+                    agendaDataInicio === currentMonthRange.firstDay &&
+                    agendaDataFim === currentMonthRange.lastDay;
+                  const isTodosPeriodosAtivo = !agendaDataInicio && !agendaDataFim;
+
                   return (
                     <div className="space-y-4">
-                      <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
                         <h4 className="text-xs font-black text-[#1a3c2e] uppercase tracking-wider">
-                          Plantões do Profissional ({agendamentosProf.length})
+                          Plantões do Profissional ({agendamentosProfFiltrados.length} de {agendamentosProf.length})
                         </h4>
                         <span className="text-[10px] bg-slate-100 text-slate-500 font-bold px-2 py-0.5 rounded-full">
-                          Escala Geral
+                          {isMesAtualAtivo ? 'Mês Atual' : isTodosPeriodosAtivo ? 'Todos os Períodos' : 'Período Filtrado'}
                         </span>
+                      </div>
+
+                      {/* Barra de Filtros da Agenda do Profissional */}
+                      <div className="bg-slate-50/80 border border-slate-200/80 rounded-xl p-3 space-y-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                          <div className="sm:col-span-6 space-y-1">
+                            <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                              Buscar por Paciente
+                            </label>
+                            <div className="relative">
+                              <Search size={13} className="text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                              <input
+                                type="text"
+                                value={agendaPacienteBusca}
+                                onChange={(e) => setAgendaPacienteBusca(e.target.value)}
+                                placeholder="Nome do paciente..."
+                                className="w-full pl-8 pr-7 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:ring-1 focus:ring-[#1a3c2e] focus:border-[#1a3c2e]"
+                              />
+                              {agendaPacienteBusca && (
+                                <button
+                                  type="button"
+                                  onClick={() => setAgendaPacienteBusca('')}
+                                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                                  title="Limpar busca"
+                                >
+                                  <X size={13} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="sm:col-span-3 space-y-1">
+                            <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                              Data Inicial
+                            </label>
+                            <input
+                              type="date"
+                              value={agendaDataInicio}
+                              onChange={(e) => setAgendaDataInicio(e.target.value)}
+                              className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:ring-1 focus:ring-[#1a3c2e] focus:border-[#1a3c2e]"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-3 space-y-1">
+                            <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                              Data Final
+                            </label>
+                            <input
+                              type="date"
+                              value={agendaDataFim}
+                              onChange={(e) => setAgendaDataFim(e.target.value)}
+                              className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:ring-1 focus:ring-[#1a3c2e] focus:border-[#1a3c2e]"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/60">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const { firstDay, lastDay } = getCurrentMonthDateRange();
+                                setAgendaDataInicio(firstDay);
+                                setAgendaDataFim(lastDay);
+                              }}
+                              className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
+                                isMesAtualAtivo
+                                  ? 'bg-[#1a3c2e] text-white border-[#1a3c2e]'
+                                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                              }`}
+                            >
+                              Mês atual
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAgendaDataInicio('');
+                                setAgendaDataFim('');
+                              }}
+                              className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer ${
+                                isTodosPeriodosAtivo
+                                  ? 'bg-[#1a3c2e] text-white border-[#1a3c2e]'
+                                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                              }`}
+                            >
+                              Todos os períodos
+                            </button>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAgendaPacienteBusca('');
+                              setAgendaDataInicio('');
+                              setAgendaDataFim('');
+                            }}
+                            className="px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 rounded-md transition-colors cursor-pointer"
+                          >
+                            Limpar / Ver todos
+                          </button>
+                        </div>
                       </div>
 
                       {loadingAgenda ? (
@@ -2776,33 +3048,35 @@ export const Profissionais: React.FC<ProfissionaisProps> = ({
                             Nenhum plantão agendado para este profissional.
                           </p>
                         </div>
+                      ) : agendamentosProfFiltrados.length === 0 ? (
+                        <div className="flex flex-col items-center justify-center py-10 bg-slate-50/50 rounded-xl border border-dashed border-slate-200 space-y-2">
+                          <Calendar className="text-slate-300" size={24} />
+                          <p className="text-slate-500 text-xs text-center font-medium">
+                            Nenhum plantão encontrado para os filtros selecionados.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAgendaPacienteBusca('');
+                              setAgendaDataInicio('');
+                              setAgendaDataFim('');
+                            }}
+                            className="px-3 py-1.5 text-xs font-bold text-[#1a3c2e] bg-white border border-slate-300 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+                          >
+                            Ver todos os {agendamentosProf.length} plantões
+                          </button>
+                        </div>
                       ) : (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          {agendamentosProf.filter((ag: any) => !mesFiltroAgenda || (ag.data && ag.data.startsWith(mesFiltroAgenda))).map((ag) => {
-                            const agAny = ag as any;
-                            const pacIdAlvo = String(ag.idPaciente || agAny.pacienteId || agAny.idClient || agAny.clienteId || '').trim();
-                            const patientObj = (pacientes || []).find(p => {
-                              const pId = String(p.id || (p as any).idDoc || '').trim();
-                              if (pId && pacIdAlvo && pId === pacIdAlvo) return true;
-                              const rawPac = String(ag.idPaciente || agAny.pacienteId || agAny.paciente || '').trim().toLowerCase();
-                              if (rawPac && p.nome && p.nome.toLowerCase() === rawPac) return true;
-                              return false;
-                            });
-                            
-                            const patientName = 
-                              agAny.nomePaciente || 
-                              agAny.pacienteNome || 
-                              patientObj?.nome || 
-                              (patientObj as any)?.nomeCompleto || 
-                              (typeof agAny.paciente === 'string' && isNaN(Number(agAny.paciente)) ? agAny.paciente : '') ||
-                              agAny.nome || 
-                              'Paciente não identificado';
-                            
+                          {agendamentosProfFiltrados.map((ag) => {
+                            const patientName = resolvePatientNameForShift(ag);
+                            const normalizedYmd = normalizeAgendaDateYmd((ag as any).data);
+
                             // Formatar data em bloco "Dia / Mês"
                             let day = "--";
                             let month = "---";
-                            if (ag.data) {
-                              const [ano, mesStr, diaStr] = ag.data.split('-');
+                            if (normalizedYmd) {
+                              const [, mesStr, diaStr] = normalizedYmd.split('-');
                               if (diaStr && mesStr) {
                                 day = diaStr;
                                 const mesesShort = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
