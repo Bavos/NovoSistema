@@ -94,6 +94,7 @@ export interface AuditLog {
 export interface Endereco {
   rua: string;
   numero: string;
+  apt?: string;
   cep: string;
   bairro: string;
   cidade: string;

@@ -2777,8 +2777,9 @@ export const Profissionais: React.FC<ProfissionaisProps> = ({
                       pAny.nome || 
                       'Paciente não identificado';
 
+                    const patientAptStr = patientObj?.endereco?.apt?.trim() ? ` / Apt ${patientObj.endereco.apt.trim()}` : '';
                     const patientAddress = patientObj && patientObj.endereco
-                      ? `${patientObj.endereco.rua || (patientObj.endereco as any).logradouro || ''}, ${patientObj.endereco.numero || ''} - ${patientObj.bairro || patientObj.endereco.bairro || ''}, ${patientObj.endereco.cidade || ''}`
+                      ? `${patientObj.endereco.rua || (patientObj.endereco as any).logradouro || ''}, ${patientObj.endereco.numero || ''}${patientAptStr} - ${patientObj.bairro || patientObj.endereco.bairro || ''}, ${patientObj.endereco.cidade || ''}`
                       : patientObj?.bairro || pAny.enderecoPaciente || pAny.endereco || '';
                     
                     const valorBase = Number(plantaoSelecionado.valorPlantao) || 0;

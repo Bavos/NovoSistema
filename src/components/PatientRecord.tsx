@@ -1951,6 +1951,7 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
   // Endereço block
   const [rua, setRua] = useState('');
   const [numero, setNumero] = useState('');
+  const [apt, setApt] = useState('');
   const [cep, setCep] = useState('');
   const [cidade, setCidade] = useState('');
   const [estado, setEstado] = useState('');
@@ -2299,12 +2300,13 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
       setWhatsappFaturamento(mascaraTelefone(paciente.dadosPagamento?.whatsappFaturamento || ''));
       setDataReajuste(paciente.dadosPagamento?.dataReajuste || '');
 
-      setRua(paciente.endereco.rua);
-      setNumero(paciente.endereco.numero);
-      setCep(paciente.endereco.cep);
-      setCidade(paciente.endereco.cidade);
-      setEstado(paciente.endereco.estado);
-      setLogisticaChegada(paciente.endereco.logisticaChegada || '');
+      setRua(paciente.endereco?.rua || '');
+      setNumero(paciente.endereco?.numero || '');
+      setApt(paciente.endereco?.apt || '');
+      setCep(paciente.endereco?.cep || '');
+      setCidade(paciente.endereco?.cidade || '');
+      setEstado(paciente.endereco?.estado || '');
+      setLogisticaChegada(paciente.endereco?.logisticaChegada || '');
 
       setDiagnosticoPrincipal(paciente.informacoesMedicas.diagnosticoPrincipal || '');
       setComorbidades(paciente.informacoesMedicas.comorbidades || '');
@@ -2406,6 +2408,7 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
 
       setRua('');
       setNumero('');
+      setApt('');
       setCep('');
       setCidade('Rio de Janeiro');
       setEstado('RJ');
@@ -2627,6 +2630,7 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
       endereco: {
         rua,
         numero,
+        apt: apt.trim(),
         cep,
         bairro: bairro || 'Copacabana',
         cidade,
@@ -5785,15 +5789,27 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
                     />
                   </div>
 
-                  <div className="space-y-1">
-                    <label className="block text-xs font-normal text-slate-700">Número</label>
-                    <input
-                      type="text"
-                      disabled={isCurrentlyDeactivated || isColaborador}
-                      value={numero}
-                      onChange={(e) => setNumero(e.target.value)}
-                      className="w-full text-xs p-2.5 border border-slate-200 rounded-lg text-slate-700 bg-slate-50/55 focus:outline-none focus:border-blue-500 disabled:bg-slate-100/80 disabled:cursor-not-allowed"
-                    />
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <label className="block text-xs font-normal text-slate-700">Número</label>
+                      <input
+                        type="text"
+                        disabled={isCurrentlyDeactivated || isColaborador}
+                        value={numero}
+                        onChange={(e) => setNumero(e.target.value)}
+                        className="w-full text-xs p-2.5 border border-slate-200 rounded-lg text-slate-700 bg-slate-50/55 focus:outline-none focus:border-blue-500 disabled:bg-slate-100/80 disabled:cursor-not-allowed"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-xs font-normal text-slate-700">Apt</label>
+                      <input
+                        type="text"
+                        disabled={isCurrentlyDeactivated || isColaborador}
+                        value={apt}
+                        onChange={(e) => setApt(e.target.value)}
+                        className="w-full text-xs p-2.5 border border-slate-200 rounded-lg text-slate-700 bg-slate-50/55 focus:outline-none focus:border-blue-500 disabled:bg-slate-100/80 disabled:cursor-not-allowed"
+                      />
+                    </div>
                   </div>
 
                   <div className="space-y-1">
@@ -8848,8 +8864,9 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
                   const viewAjudaValue = selectedShiftForDetails.considerarFalta ? 0 : parseNum(selectedShiftForDetails.ajudaCusto, parseNum(ajudaCusto, 0));
                   const viewTotalValue = viewRepasseValue + viewTaxaValue + viewAjudaValue;
 
+                  const aptStr = paciente?.endereco?.apt?.trim() ? ` / Apt ${paciente.endereco.apt.trim()}` : '';
                   const fullAddress = paciente && paciente.endereco
-                    ? `${paciente.endereco.rua || ''}, ${paciente.endereco.numero || ''} - ${paciente.bairro || paciente.endereco.bairro || ''}, ${paciente.endereco.cidade || ''}`
+                    ? `${paciente.endereco.rua || ''}, ${paciente.endereco.numero || ''}${aptStr} - ${paciente.bairro || paciente.endereco.bairro || ''}, ${paciente.endereco.cidade || ''}`
                     : paciente?.bairro || '';
 
                   return (
@@ -10868,7 +10885,7 @@ export const PatientRecord: React.FC<PatientRecordProps> = ({ paciente, onBack, 
                     <div className="col-span-2">
                       <span className="text-[9px] font-bold text-slate-450 block uppercase leading-none">Logradouro / Número / Complemento:</span>
                       <p className="font-bold text-slate-850 text-slate-800 mt-1">
-                        {rua || '---'}{numero ? `, Nº ${numero}` : ''}
+                        {rua || '---'}{numero ? `, Nº ${numero}` : ''}{apt?.trim() ? ` / Apt ${apt.trim()}` : ''}
                       </p>
                     </div>
                     <div>
