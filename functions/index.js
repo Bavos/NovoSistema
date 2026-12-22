@@ -2611,6 +2611,9 @@ exports.pacientesApi = functions.region("southamerica-east1").https.onRequest(as
   const matchAgendamentoCancelar = rawPath.match(/\/pacientes\/([^/]+)\/agendamentos\/([^/]+)\/cancelar$/);
   const matchAgendamentoPagarCuringa = rawPath.match(/\/pacientes\/([^/]+)\/agendamentos\/([^/]+)\/pagar-curinga$/);
   const matchAgendamentoId = rawPath.match(/\/pacientes\/([^/]+)\/agendamentos\/([^/]+)$/);
+  const matchProfAgenda = rawPath.match(/\/profissionais\/([^/]+)\/agenda$/);
+  const matchProfHistorico = rawPath.match(/\/profissionais\/([^/]+)\/historico$/);
+  const matchProfOcorrencias = rawPath.match(/\/profissionais\/([^/]+)\/ocorrencias$/);
 
   try {
     // 1) PATCH /pacientes/:id/endereco
@@ -3919,6 +3922,311 @@ exports.pacientesApi = functions.region("southamerica-east1").https.onRequest(as
       await batch.commit();
 
       return res.json({ status: "sucesso", agendamentoIdExcluido: agId, auditLogId: logId });
+    }
+
+    // 15) GET /profissionais/:id/agenda (padrão: mês atual)
+    if (metodo === "GET" && matchProfAgenda) {
+      const profId = decodeURIComponent(matchProfAgenda[1]).trim();
+      const profSnap = await db.collection("profissionais").doc(profId).get();
+      if (!profSnap.exists) {
+        return res.status(404).json({ status: "erro", mensagem: "Profissional não encontrado." });
+      }
+      const prof = profSnap.data() || {};
+      const profNome = String(prof.nome || prof.nomeCompleto || "").trim();
+
+      const normTxt = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+      const normYmd = (v) => {
+        const s = String(v || "").trim();
+        if (!s) return "";
+        if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.substring(0, 10);
+        const m = s.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+        return m ? `${m[3]}-${m[2]}-${m[1]}` : "";
+      };
+
+      const mesAtual = new Date().toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" }).substring(0, 7);
+      const qTodos = String(req.query.todosPeriodos || "").toLowerCase() === "true" || String(req.query.mes || "").toLowerCase() === "todos";
+      const qDataIni = normYmd(req.query.dataInicio || "");
+      const qDataFim = normYmd(req.query.dataFim || "");
+      const qMes = (!qTodos && !qDataIni && !qDataFim)
+        ? (String(req.query.mes || "").trim() || mesAtual)
+        : "";
+      const qPac = normTxt(req.query.paciente || "");
+
+      const agColl = db.collection("agendamentos");
+      const consultas = [
+        agColl.where("idProfissional", "==", profId).get().catch(() => null),
+        agColl.where("profissionalId", "==", profId).get().catch(() => null),
+      ];
+      if (profNome) {
+        consultas.push(agColl.where("nomeProfissional", "==", profNome).get().catch(() => null));
+      }
+      const snaps = await Promise.all(consultas);
+
+      const mapaAg = new Map();
+      for (const s of snaps) {
+        if (!s || !s.docs) continue;
+        for (const d of s.docs) {
+          if (!mapaAg.has(d.id)) mapaAg.set(d.id, { id: d.id, ...(d.data() || {}) });
+        }
+      }
+
+      const todos = Array.from(mapaAg.values());
+
+      // Resolve nomes de pacientes faltantes em lote
+      const pacIdsFaltantes = new Set();
+      for (const a of todos) {
+        const pid = String(a.idPaciente || a.pacienteId || "").trim();
+        if (pid && !a.nomePaciente && !a.pacienteNome) pacIdsFaltantes.add(pid);
+      }
+      const mapaPacientes = new Map();
+      if (pacIdsFaltantes.size > 0) {
+        const refs = Array.from(pacIdsFaltantes).map((id) => db.collection("pacientes").doc(id));
+        const pSnaps = await db.getAll(...refs).catch(() => []);
+        for (const ps of pSnaps) {
+          if (ps && ps.exists) {
+            const pd = ps.data() || {};
+            mapaPacientes.set(ps.id, String(pd.nome || pd.nomeCompleto || "").trim());
+          }
+        }
+      }
+
+      const mesesSet = new Set();
+      const formatados = todos.map((a) => {
+        const ymd = normYmd(a.data);
+        if (ymd) mesesSet.add(ymd.substring(0, 7));
+        const pid = String(a.idPaciente || a.pacienteId || "").trim();
+        const nomePac = String(a.nomePaciente || a.pacienteNome || mapaPacientes.get(pid) || a.paciente || "Paciente não identificado").trim();
+        return {
+          id: a.id,
+          data: ymd || String(a.data || ""),
+          horario: String(a.horario || ""),
+          idPaciente: pid,
+          nomePaciente: nomePac,
+          status: String(a.status || ""),
+          tipoDia: String(a.tipoDia || ""),
+          tipoEscala: String(a.tipoEscala || a.tipoPlantao || ""),
+          isCuringa: Boolean(a.isCuringa),
+          considerarFalta: Boolean(a.considerarFalta),
+          escalaCongelada: Boolean(a.escalaCongelada),
+          valorRepasse: Number(a.valorRepasse || 0),
+          observacao: String(a.observacao || ""),
+        };
+      });
+
+      formatados.sort((a, b) => String(b.data).localeCompare(String(a.data)) || String(b.horario).localeCompare(String(a.horario)));
+
+      const filtrados = formatados.filter((a) => {
+        if (qMes && !String(a.data).startsWith(qMes)) return false;
+        if (qDataIni && (!a.data || a.data < qDataIni)) return false;
+        if (qDataFim && (!a.data || a.data > qDataFim)) return false;
+        if (qPac && !normTxt(a.nomePaciente).includes(qPac)) return false;
+        return true;
+      });
+
+      return res.json({
+        status: "sucesso",
+        profissional: {
+          id: profId,
+          nome: profNome,
+          status: String(prof.status || (prof.ativo === false ? "Inativo" : "Ativo")),
+          ativo: prof.ativo !== false && String(prof.status || "").toLowerCase() !== "inativo",
+        },
+        filtroAplicado: {
+          mes: qMes || (qTodos ? "todos" : ""),
+          todosPeriodos: qTodos,
+          dataInicio: qDataIni || "",
+          dataFim: qDataFim || "",
+          paciente: String(req.query.paciente || "").trim(),
+        },
+        totalGeral: formatados.length,
+        totalFiltrado: filtrados.length,
+        mesesDisponiveis: Array.from(mesesSet).sort((a, b) => b.localeCompare(a)),
+        agendamentos: filtrados.slice(0, 100),
+      });
+    }
+
+    // 16) GET /profissionais/:id/historico (padrão: mês atual)
+    if (metodo === "GET" && matchProfHistorico) {
+      const profId = decodeURIComponent(matchProfHistorico[1]).trim();
+      const profRef = db.collection("profissionais").doc(profId);
+      const [profSnap, occSnap] = await Promise.all([
+        profRef.get(),
+        profRef.collection("ocorrencias").get(),
+      ]);
+      if (!profSnap.exists) {
+        return res.status(404).json({ status: "erro", mensagem: "Profissional não encontrado." });
+      }
+      const prof = profSnap.data() || {};
+      const profNome = String(prof.nome || prof.nomeCompleto || "").trim();
+      const mesAtual = new Date().toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" }).substring(0, 7);
+
+      const qMesRaw = String(req.query.mes || "").trim();
+      const qTodos = qMesRaw.toLowerCase() === "todos" || String(req.query.todosPeriodos || "").toLowerCase() === "true";
+      const qMes = qTodos ? "" : (qMesRaw || mesAtual);
+      const normTxt = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+      const qBusca = normTxt(req.query.busca || "");
+
+      const todas = [];
+      const mesesSet = new Set();
+      let faltasMesAtual = 0;
+      let debitosMesAtual = 0;
+
+      for (const docSnap of occSnap.docs) {
+        const oc = docSnap.data() || {};
+        const dataStr = String(oc.data || "").trim();
+        const ocMes = String(oc.mesAno || (dataStr ? dataStr.substring(0, 7) : "")).trim();
+        if (ocMes) mesesSet.add(ocMes);
+
+        const tipo = String(oc.tipo || "manual");
+        const valor = Number(oc.valor || 0);
+        if (ocMes === mesAtual) {
+          if (tipo === "automatica") faltasMesAtual += 1;
+          if (tipo === "automatica_debito") debitosMesAtual += valor;
+        }
+
+        const badgeTipo = tipo === "automatica"
+          ? "SISTEMA / FALTA"
+          : (tipo === "automatica_debito" ? "SISTEMA / DÉBITO" : "MANUAL");
+        const badgeBloqueio = oc.bloquearEscala ? "BLOQUEIO DE ESCALA" : "SEM BLOQUEIO";
+
+        todas.push({
+          id: docSnap.id,
+          data: dataStr,
+          mesAno: ocMes,
+          pacienteId: String(oc.pacienteId || ""),
+          pacienteNome: String(oc.pacienteNome || oc.paciente || "Administrativa / Geral"),
+          descricao: String(oc.descricao || ""),
+          tipo,
+          badgeTipo,
+          bloquearEscala: Boolean(oc.bloquearEscala),
+          badgeBloqueio,
+          valor,
+          createdAt: String(oc.createdAt || ""),
+        });
+      }
+
+      todas.sort((a, b) => String(b.data).localeCompare(String(a.data)) || String(b.createdAt).localeCompare(String(a.createdAt)));
+
+      const filtradas = todas.filter((oc) => {
+        if (qMes && oc.mesAno !== qMes) return false;
+        if (qBusca) {
+          const alvo = normTxt(`${oc.pacienteNome} ${oc.descricao} ${oc.tipo} ${oc.badgeTipo}`);
+          if (!alvo.includes(qBusca)) return false;
+        }
+        return true;
+      });
+
+      return res.json({
+        status: "sucesso",
+        profissional: {
+          id: profId,
+          nome: profNome,
+          status: String(prof.status || (prof.ativo === false ? "Inativo" : "Ativo")),
+          ativo: prof.ativo !== false && String(prof.status || "").toLowerCase() !== "inativo",
+          pacientesBloqueados: Array.isArray(prof.pacientesBloqueados) ? prof.pacientesBloqueados : [],
+        },
+        resumoMesAtual: {
+          mes: mesAtual,
+          faltas: faltasMesAtual,
+          debitos: Number(debitosMesAtual.toFixed(2)),
+        },
+        filtroAplicado: {
+          mes: qMes || "todos",
+          busca: String(req.query.busca || "").trim(),
+        },
+        totalGeral: todas.length,
+        totalFiltrado: filtradas.length,
+        mesesDisponiveis: Array.from(mesesSet).sort((a, b) => b.localeCompare(a)),
+        ocorrencias: filtradas.slice(0, 100),
+      });
+    }
+
+    // 17) POST /profissionais/:id/ocorrencias
+    if (metodo === "POST" && matchProfOcorrencias) {
+      const profId = decodeURIComponent(matchProfOcorrencias[1]).trim();
+      const profRef = db.collection("profissionais").doc(profId);
+      const profSnap = await profRef.get();
+      if (!profSnap.exists) {
+        return res.status(404).json({ status: "erro", mensagem: "Profissional não encontrado." });
+      }
+      const prof = profSnap.data() || {};
+      const profNome = String(prof.nome || prof.nomeCompleto || profId).trim();
+
+      const descricao = String(body.descricao || body.descricaoMotivo || "").trim();
+      if (!descricao) {
+        return res.status(400).json({ status: "erro", mensagem: "Descrição do motivo da ocorrência é obrigatória." });
+      }
+
+      const hojeYmd = new Date().toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" });
+      const rawData = String(body.data || "").trim();
+      let dataYmd = hojeYmd;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(rawData)) {
+        dataYmd = rawData;
+      } else if (/^\d{2}\/\d{2}\/\d{4}$/.test(rawData)) {
+        const [dd, mm, yyyy] = rawData.split("/");
+        dataYmd = `${yyyy}-${mm}-${dd}`;
+      }
+
+      let pacienteId = String(body.pacienteId || "").trim();
+      let pacienteNome = "Administrativa / Geral";
+      if (pacienteId) {
+        const pacSnap = await db.collection("pacientes").doc(pacienteId).get();
+        if (!pacSnap.exists) {
+          return res.status(404).json({ status: "erro", mensagem: "Paciente informado não encontrado." });
+        }
+        const pd = pacSnap.data() || {};
+        pacienteNome = String(pd.nome || pd.nomeCompleto || body.pacienteNome || pacienteId).trim();
+      } else if (body.pacienteNome && String(body.pacienteNome).trim() && !/^(nenhum|administrativa)/i.test(String(body.pacienteNome).trim())) {
+        pacienteNome = String(body.pacienteNome).trim();
+      }
+
+      const bloquearEscala = Boolean(pacienteId && body.bloquearEscala === true);
+      const nowIso = new Date().toISOString();
+      const ocRef = profRef.collection("ocorrencias").doc();
+      const logId = `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+      const ocPayload = {
+        data: dataYmd,
+        mesAno: dataYmd.substring(0, 7),
+        pacienteId: pacienteId || "",
+        paciente: pacienteNome,
+        pacienteNome,
+        descricao,
+        bloquearEscala,
+        createdAt: nowIso,
+        tipo: "manual",
+        timestamp: admin.firestore.FieldValue.serverTimestamp(),
+      };
+
+      const batch = db.batch();
+      batch.set(ocRef, ocPayload);
+      if (bloquearEscala && pacienteId) {
+        batch.update(profRef, {
+          pacientesBloqueados: admin.firestore.FieldValue.arrayUnion(pacienteId),
+        });
+      }
+      batch.set(db.collection("LogsAuditoria").doc(logId), {
+        id: logId,
+        timestamp: nowIso,
+        userId: actor,
+        action: "CREATE",
+        collection: `profissionais/${profId}/ocorrencias`,
+        documentId: ocRef.id,
+        description: `[${origem}] Ocorrência registrada para ${profNome} (${dataYmd} | ${pacienteNome}${bloquearEscala ? " | BLOQUEIO DE ESCALA" : ""})`,
+        origem,
+        operacao: "POST_OCORRENCIA_PROFISSIONAL",
+        ...extrairMetaConfirmacaoApi(body, nowIso),
+        antes: null,
+        depois: { ...ocPayload, timestamp: nowIso },
+      });
+      await batch.commit();
+
+      return res.json({
+        status: "sucesso",
+        ocorrenciaId: ocRef.id,
+        auditLogId: logId,
+        ocorrencia: { id: ocRef.id, ...ocPayload, timestamp: nowIso },
+      });
     }
 
     return res.status(404).json({
