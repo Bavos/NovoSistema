@@ -3439,7 +3439,7 @@ exports.pacientesApi = functions.region("southamerica-east1").https.onRequest(as
         : "Normal";
       const isCuringa = Boolean(body.isCuringa ?? body.curinga ?? false);
       const obsBase = String(body.observacao || "").trim() || (isCuringa ? "CURINGA" : "");
-      const is48h = tipoEscalaStr.toLowerCase().includes("48h");
+      const is48h = tipoEscalaStr.toLowerCase().includes("48h") || String(body.padraoEscala || "").toLowerCase() === "48x48";
       const pagarTransporteDia2 = Boolean(body.pagarTransporte48hDia2 ?? false);
 
       const nowIso = new Date().toISOString();
